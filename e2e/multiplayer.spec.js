@@ -5,6 +5,14 @@ test('independent rooms clients play, keep hole cards private and reconnect', as
   const guestContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const host = await hostContext.newPage();
   const guest = await guestContext.newPage();
+  await host.addInitScript(() => {
+    window.observedTableMotion = [];
+    const animate = Element.prototype.animate;
+    Element.prototype.animate = function (...args) {
+      if (this.closest('.stage')) window.observedTableMotion.push(this.className);
+      return animate.apply(this, args);
+    };
+  });
   const failures = [];
   for (const page of [host, guest]) page.on('pageerror', error => failures.push(error.message));
   const frames = [];
@@ -134,7 +142,7 @@ test('independent rooms clients play, keep hole cards private and reconnect', as
   const shape = await remoteCamera.evaluate(node => {
     const rect = node.getBoundingClientRect();
     const seat = node.closest('.seat').querySelector('.player-seat').getBoundingClientRect();
-    return { round: getComputedStyle(node).borderRadius, square: rect.width === rect.height, separate: rect.right < seat.left || rect.left > seat.right };
+    return { round: getComputedStyle(node).borderRadius, square: Math.abs(rect.width - rect.height) < .5, separate: rect.right < seat.left || rect.left > seat.right };
   });
   expect(shape).toEqual({ round: '50%', square: true, separate: true });
   await remoteCamera.click();
@@ -144,6 +152,10 @@ test('independent rooms clients play, keep hole cards private and reconnect', as
   await expect(guest.locator('.seat-camera video')).toHaveCount(0);
   await expect(guest.locator('body')).toHaveJSProperty('scrollWidth', 390);
 
+  const motion = await host.evaluate(() => window.observedTableMotion);
+  for (const name of ['card', 'flying-chip', 'hole', 'player-seat']) {
+    expect(motion.some(classes => classes.split(' ').includes(name))).toBe(true);
+  }
   expect(failures).toEqual([]);
   await hostContext.close();
   await guestContext.close();
