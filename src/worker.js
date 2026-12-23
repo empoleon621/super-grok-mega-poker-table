@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
-import { createHand, act, legalActions, publicHand } from './poker.js';
+import { createHand, act, legalActions, publicHand, showWinnerCards } from './poker.js';
 import { applyBuyIn, config, integer, nickname, snapshot, SEATS, TURN_MS } from './session.js';
 
 const ROOM_CODE = /^[A-Z2-9]{10}$/;
@@ -313,6 +313,13 @@ export class PokerRoom extends DurableObject {
         }
         room.hand = act(room.hand, player.seat, { type: message.action, amount: message.amount });
         return this.updateHand(room);
+      case 'show-cards': {
+        if (!room.hand || message.hand !== room.number) throw new Error('That hand is no longer at the table.');
+        const revealed = showWinnerCards(room.hand, id);
+        if (revealed === room.hand) return;
+        room.hand = revealed;
+        break;
+      }
       case 'auto-action': {
         const entry = room.hand?.players.find(item => item.id === id);
         if (!playing || !entry || entry.folded || !entry.stack || room.hand.currentSeat === entry.seat ||

@@ -133,6 +133,17 @@ test('independent rooms clients play, keep hole cards private and reconnect', as
   await guest.getByRole('button', { name: 'Raise to', exact: true }).click();
   await expect(guest.locator('#table-message')).toContainText('River Two +');
   await expect(guest.locator('.winning')).toHaveCount(1);
+  await expect(host.locator('.winning .hole .face')).toHaveCount(0);
+  await expect(host.getByRole('button', { name: 'Show cards', exact: true })).toHaveCount(0);
+  await host.getByRole('button', { name: 'Last hand' }).click();
+  await guest.getByRole('button', { name: 'Show cards', exact: true }).click();
+  await expect(host.getByRole('dialog').getByText('River Two showed')).toBeVisible();
+  await expect(host.locator('.revealed-cards .face')).toHaveCount(2);
+  await expect(guest.getByRole('button', { name: 'Show cards', exact: true })).toHaveCount(0);
+  const motion = await host.evaluate(() => window.observedTableMotion);
+  await host.reload();
+  await expect(host.locator('.winning .hole .face')).toHaveCount(2);
+  await expect(host.locator('.seat:not(.winning) .hole .face')).toHaveCount(0);
 
   await host.getByRole('button', { name: 'Camera off' }).click();
   await expect(host.getByRole('button', { name: 'Camera on' })).toBeVisible();
@@ -153,7 +164,6 @@ test('independent rooms clients play, keep hole cards private and reconnect', as
   await expect(guest.locator('.seat-camera video')).toHaveCount(0);
   await expect(guest.locator('body')).toHaveJSProperty('scrollWidth', 390);
 
-  const motion = await host.evaluate(() => window.observedTableMotion);
   for (const name of ['card', 'flying-chip', 'hole', 'player-seat']) {
     expect(motion.some(classes => classes.split(' ').includes(name))).toBe(true);
   }

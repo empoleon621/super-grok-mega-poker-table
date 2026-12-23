@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { act, compareHands, createDeck, createHand, evaluate, legalActions, publicHand } from '../src/poker.js';
+import { act, compareHands, createDeck, createHand, evaluate, legalActions, publicHand, showWinnerCards } from '../src/poker.js';
 import { presetAmount } from '../public/betting.js';
 
 const blinds = { small: 5, big: 10 };
@@ -93,6 +93,8 @@ test('split pot odd chip goes to the first tied winner left of the button', () =
   assert.equal(stackTotal(hand), 300);
   assert.deepEqual(publicHand(hand, '0').players[1].cards, []);
   assert.equal(publicHand(hand, '0').players[2].cards.length, 2);
+  assert.equal(publicHand(hand, '0').canShowCards, false);
+  assert.throws(() => showWinnerCards(hand, '0'), /uncontested/);
 });
 
 test('projection hides other cards, even after an uncontested win', () => {
@@ -106,6 +108,23 @@ test('projection hides other cards, even after an uncontested win', () => {
   assert.deepEqual(publicHand(hand, '0').players[1].cards, []);
   assert.equal(hand.pot, 10);
   assert.deepEqual(hand.refunds, { 1: 5 });
+});
+
+test('an uncontested winner can reveal only their two cards after the hand ends', () => {
+  const live = createHand(players(100, 100), 0, blinds);
+  assert.throws(() => showWinnerCards(live, '1'), /uncontested/);
+  const hand = move(live, 0, 'fold');
+  assert.equal(publicHand(hand, '1').canShowCards, true);
+  assert.equal(publicHand(hand, '0').canShowCards, false);
+  assert.equal(publicHand(hand, null).canShowCards, false);
+  assert.throws(() => showWinnerCards(hand, '0'), /winner/);
+  assert.throws(() => showWinnerCards(hand, null), /winner/);
+  const revealed = showWinnerCards(hand, '1');
+  assert.equal(showWinnerCards(revealed, '1'), revealed);
+  assert.equal(hand.revealedBy, undefined);
+  assert.equal(publicHand(revealed, '1').canShowCards, false);
+  assert.deepEqual(publicHand(revealed, null).players.map(p => p.cards), [[], hand.players[1].cards]);
+  assert.equal(stackTotal(revealed), stackTotal(hand));
 });
 
 test('stack plus live pot conserves chips across varied hands and fold/all-in paths', () => {

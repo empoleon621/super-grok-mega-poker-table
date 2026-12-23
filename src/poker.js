@@ -217,13 +217,31 @@ function settle(hand, showdown) {
   Object.assign(hand, { phase: 'complete', currentSeat: null, showdown, payouts, refunds, results });
 }
 
+function uncontestedWinner(hand) {
+  if (hand.phase !== 'complete' || hand.showdown) return undefined;
+  return hand.players.find(p => !p.folded);
+}
+
+export function showWinnerCards(hand, playerId) {
+  if (playerId == null || uncontestedWinner(hand)?.id !== playerId) {
+    throw new Error('Only the winner of an uncontested hand can show cards.');
+  }
+  return hand.revealedBy === playerId ? hand : { ...hand, revealedBy: playerId };
+}
+
 export function publicHand(hand, viewerId) {
   const { phase, currentSeat, dealerSeat, smallBlindSeat, bigBlindSeat, board, pot, lastAction, payouts, refunds, results } = hand;
   return {
     phase, currentSeat, dealerSeat, smallBlindSeat, bigBlindSeat, board, pot, lastAction, payouts, refunds, results,
-    players: hand.players.map(p => ({
-      id: p.id, seat: p.seat, stack: p.stack, street: p.street, folded: p.folded, rank: p.rank,
-      cards: (viewerId != null && p.id === viewerId) || (hand.showdown && !p.folded) ? p.cards : []
-    }))
+    revealedBy: hand.revealedBy ?? null,
+    canShowCards: viewerId != null && !hand.revealedBy && uncontestedWinner(hand)?.id === viewerId,
+    players: hand.players.map(p => {
+      const ownCards = viewerId != null && p.id === viewerId;
+      const revealed = !p.folded && (hand.showdown || (hand.revealedBy != null && hand.revealedBy === p.id));
+      return {
+        id: p.id, seat: p.seat, stack: p.stack, street: p.street, folded: p.folded, rank: p.rank,
+        cards: ownCards || revealed ? p.cards : []
+      };
+    })
   };
 }
