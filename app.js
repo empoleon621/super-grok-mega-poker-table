@@ -1,4 +1,4 @@
-import { $, dollars, escape, number, renderTable, signed } from './table.js';
+import { $, card, dollars, escape, number, renderTable, signed } from './table.js';
 import { Connection, currentRoom, post, roomKey, roomUrl } from './network.js';
 import { presets, presetAmount } from './betting.js';
 import { TableVideo } from './video.js';
@@ -85,16 +85,17 @@ function enter(result) {
 
 function receive(message) {
   switch (message.type) {
-    case 'state':
+    case 'state': {
+      const revealed = state?.hand?.revealedBy;
       state = message.state;
       render();
-      {
-        const me = state.players.find(player => player.id === state.self);
-        if (me?.seat === null && video.active) video.reset();
-        const audience = me?.mediaSession ? state.players.filter(player => player.mediaSession) : [];
-        void video.update(state.self, audience, iceServers);
-      }
+      if (view?.kind === 'result' && view.hand === state.number && revealed !== state.hand?.revealedBy) showResult();
+      const me = state.players.find(player => player.id === state.self);
+      if (me?.seat === null && video.active) video.reset();
+      const audience = me?.mediaSession ? state.players.filter(player => player.mediaSession) : [];
+      void video.update(state.self, audience, iceServers);
       break;
+    }
     case 'ice':
       iceServers = message.servers;
       break;
@@ -286,7 +287,7 @@ function renderActions() {
   const me = self();
   const playing = currentHand();
   const key = JSON.stringify([state.number, state.revision, state.deadline, connection.ready, me.seat,
-    me.stack, state.autoAction, state.players.map(p => [p.id, p.seat, p.online, p.stack, p.name])]);
+    me.stack, state.autoAction, hand?.canShowCards, hand?.revealedBy, state.players.map(p => [p.id, p.seat, p.online, p.stack, p.name])]);
   if (key === actionKey) return;
   const oldInput = $('#bet-amount');
   const editing = oldInput && document.activeElement === oldInput;
@@ -319,9 +320,11 @@ function renderActions() {
     const mayDeal = state.self === state.host || (!state.players.some(p => p.id === state.host && p.online) && ready.includes(me));
     const hint = me.seat === null ? 'Choose an open seat to play.' : !me.stack ? 'Buy in to join the next hand.'
       : ready.length < 2 ? 'Waiting for a second player with chips.' : mayDeal ? 'Ready to deal.' : 'Waiting for the host to deal.';
-    actions.innerHTML = `<div class="action-status">${hint}${hand?.results?.length ? ' <button class="result-link" data-command="result">Last hand</button>' : ''}</div>${mayDeal && ready.length > 1
+    actions.innerHTML = `<div class="action-status">${hint}${hand?.results?.length ? ' <button class="result-link" data-command="result">Last hand</button>' : ''}</div><div class="bet-row">
+      ${hand?.canShowCards ? '<button class="quiet" data-command="show-cards" title="Reveal both cards to the table">Show cards</button>' : ''}
+      ${mayDeal && ready.length > 1
       ? `<button class="primary" data-command="deal">${state.number ? 'Deal next hand' : 'Deal first hand'}</button>`
-      : me.seat !== null && !me.stack ? '<button class="primary" data-command="buyin">Buy in</button>' : ''}`;
+      : me.seat !== null && !me.stack ? '<button class="primary" data-command="buyin">Buy in</button>' : ''}</div>`;
   }
   if (editing && preserved !== null) $('#bet-amount')?.focus();
   timer();
@@ -427,11 +430,14 @@ function showResult() {
     return escape(state.players.find(p => p.id === entry?.id)?.name ?? 'Player');
   };
   const refunds = Object.entries(state.hand.refunds ?? {});
-  dialog(`Hand ${state.number}`, { kind: 'result' }, `
+  const revealed = state.hand.players.find(p => p.id === state.hand.revealedBy);
+  dialog(`Hand ${state.number}`, { kind: 'result', hand: state.number }, `
     <ul class="ledger-list">${state.hand.results.map((pot, index) => `<li>
       <span>${index ? 'Side pot ' + index : 'Main pot'}<small>${number(pot.amount)} chips</small></span>
       <strong>${pot.shares.map(share => `${playerName(share.seat)} +${number(share.amount)}`).join('<br>')}</strong></li>`).join('')}
-      ${refunds.map(([seat, amount]) => `<li><span>Uncalled bet returned</span><strong>${playerName(seat)} +${number(amount)}</strong></li>`).join('')}</ul>`);
+      ${refunds.map(([seat, amount]) => `<li><span>Uncalled bet returned</span><strong>${playerName(seat)} +${number(amount)}</strong></li>`).join('')}</ul>
+    ${revealed ? `<div class="revealed-cards"><span>${playerName(revealed.seat)} showed</span>
+      ${revealed.cards.map(code => card(code, true)).join('')}</div>` : ''}`);
 }
 
 async function invite() {
@@ -482,6 +488,9 @@ document.addEventListener('click', event => {
     case 'invite': void invite(); break;
     case 'buyin':
     case 'nickname': simpleDialog(command); break;
+    case 'show-cards':
+      send({ type: 'show-cards', hand: state.number });
+      break;
     case 'result':
       showResult();
       break;

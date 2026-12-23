@@ -200,3 +200,6 @@ td small,.ledger-list small{display:block;font-weight:400}
   .stage[data-density=dense]{--camera-size:clamp(58px,18vw,78px)}
   .stage[data-density=dense]:has(.seat-camera:not([hidden])){height:clamp(370px,100vw,460px)}
 }
+
+.revealed-cards{display:flex;align-items:center;gap:5px;margin-top:10px}
+.revealed-cards>span:first-child{margin-right:5px}
