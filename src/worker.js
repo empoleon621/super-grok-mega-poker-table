@@ -142,21 +142,33 @@ export class PokerRoom extends DurableObject {
     }
   }
 
-  broadcast() {
-    const room = this.room;
-    const sockets = this.ctx.getWebSockets();
+  presence(sockets) {
     const presence = new Map();
     for (const socket of sockets) {
       const session = socket.deserializeAttachment();
-      if (socket.readyState === 1 && session) {
-        presence.set(session.id, Boolean(presence.get(session.id) || session.camera));
-      }
+      if (socket.readyState === 1 && session) presence.set(session.id, { ...session, socket });
     }
+    return presence;
+  }
+
+  videoAudience(presence) {
+    // Give seated players priority and use open spots for guests waiting to play.
+    const online = this.room.players.filter(player => presence.has(player.id));
+    return new Set([...online.filter(player => player.seat !== null),
+      ...online.filter(player => player.seat === null)].slice(0, SEATS).map(player => player.id));
+  }
+
+  broadcast() {
+    const room = this.room;
+    const sockets = this.ctx.getWebSockets();
+    const presence = this.presence(sockets);
+    const audience = this.videoAudience(presence);
     const players = room.players.map(({ id, name, seat, stack, buyIns }) => ({
       id, name, seat, stack, buyIns,
       netChips: stack - buyIns + (room.hand?.phase !== 'complete'
         ? room.hand?.players.find(p => p.id === id)?.committed ?? 0 : 0),
-      online: presence.has(id), camera: presence.get(id) || false
+      online: presence.has(id), camera: Boolean(presence.get(id)?.camera),
+      mediaSession: audience.has(id) ? presence.get(id).mediaSession ?? id : null
     }));
     for (const socket of sockets) {
       const session = socket.deserializeAttachment();
@@ -186,7 +198,7 @@ export class PokerRoom extends DurableObject {
           old.serializeAttachment(null);
           old.close(4001, 'Table opened in another tab');
         }
-        socket.serializeAttachment({ id: player.id, camera: false });
+        socket.serializeAttachment({ id: player.id, camera: false, mediaSession: crypto.randomUUID() });
         this.send(socket, { type: 'ice', servers: this.iceServers });
         const chat = this.sql.exec('SELECT data FROM chat ORDER BY id DESC LIMIT 100').toArray();
         this.send(socket, { type: 'chat-history', entries: chat.reverse().map(row => JSON.parse(row.data)) });
@@ -210,15 +222,15 @@ export class PokerRoom extends DurableObject {
       }
       if (message.type === 'signal') {
         if (message.to === session.id || !message.signal || typeof message.signal !== 'object') return;
-        const from = this.room.players.find(player => player.id === session.id);
-        const to = this.room.players.find(player => player.id === message.to);
-        if (from?.seat === null || !to || to.seat === null) return;
-        for (const target of this.ctx.getWebSockets()) {
-          const other = target.deserializeAttachment();
-          if (other?.id === to.id && (other.camera || session.camera)) {
-            this.send(target, { type: 'signal', from: session.id, signal: message.signal });
-          }
-        }
+        const presence = this.presence(this.ctx.getWebSockets());
+        const audience = this.videoAudience(presence);
+        const target = presence.get(message.to);
+        if (!audience.has(session.id) || !audience.has(message.to) || (!target.camera && !session.camera)) return;
+        const targetSession = target.mediaSession ?? target.id;
+        if (message.toSession && message.toSession !== targetSession) return;
+        this.send(target.socket, {
+          type: 'signal', from: session.id, fromSession: session.mediaSession ?? session.id, signal: message.signal
+        });
         return;
       }
       if (message.type === 'camera') {

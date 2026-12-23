@@ -209,3 +209,42 @@ test('eight live identities can sit and a ninth cannot take an occupied seat', a
     for (const socket of sockets) socket.close();
   }
 });
+
+test('a late guest sees an already-running camera before choosing a seat and after reconnecting', async ({ browser, baseURL }) => {
+  const hostContext = await browser.newContext({ permissions: ['camera'] });
+  const guestContext = await browser.newContext();
+  try {
+    const host = await hostContext.newPage();
+    await host.goto(baseURL);
+    await host.getByLabel('Nickname').fill('Camera host');
+    await host.getByRole('button', { name: 'Create table' }).click();
+    await host.getByRole('button', { name: 'Choose seat', exact: true }).click();
+    await host.getByRole('button', { name: 'Take seat 1' }).click();
+    await host.getByRole('button', { name: 'Camera off' }).click();
+    await expect(host.getByRole('button', { name: 'Camera on' })).toBeVisible();
+
+    const join = await guestContext.newPage();
+    await join.goto(host.url());
+    await expect(join.getByRole('heading', { name: 'Join the table' })).toBeVisible();
+    await join.getByLabel('Nickname').fill('Late guest');
+    await join.getByRole('button', { name: 'Join table' }).click();
+    const remote = join.getByRole('button', { name: 'Enlarge camera for Camera host' });
+    const hasFrames = page => page.locator('.seat-camera video').evaluateAll(videos =>
+      videos.some(video => video.videoWidth > 0 && video.currentTime > 0));
+    await expect.poll(() => hasFrames(join), { timeout: 8000 }).toBe(true);
+    await expect(remote).toBeVisible();
+    await expect(join.getByRole('button', { name: 'Choose seat' })).toBeVisible();
+
+    // Exercise a replacement socket while the publisher still has the old peer.
+    const reconnect = await guestContext.newPage();
+    await reconnect.goto(host.url());
+    await expect.poll(() => hasFrames(reconnect), { timeout: 8000 }).toBe(true);
+    await reconnect.getByRole('button', { name: 'Choose seat' }).click();
+    await reconnect.getByRole('button', { name: 'Take seat 2' }).click();
+    await expect.poll(() => hasFrames(reconnect), { timeout: 8000 }).toBe(true);
+    await expect(host.getByRole('button', { name: 'Camera on' })).toBeVisible();
+  } finally {
+    await hostContext.close();
+    await guestContext.close();
+  }
+});

@@ -19,13 +19,14 @@ export class TableVideo {
 
   async update(self, players, iceServers = []) {
     Object.assign(this, { self, players, iceServers });
-    for (const id of this.peers.keys()) {
-      if (!this.eligible(players.find(player => player.id === id))) this.drop(id);
+    for (const [id, entry] of this.peers) {
+      const player = players.find(player => player.id === id);
+      if (!this.eligible(player) || player.mediaSession !== entry.session) this.drop(id);
     }
     if (!globalThis.RTCPeerConnection) return;
     for (const player of players) {
       if (!this.eligible(player) || this.peers.has(player.id) || self > player.id) continue;
-      try { this.peer(player.id); } catch { this.onError(); }
+      try { this.peer(player); } catch { this.onError(); }
     }
     this.onChange();
   }
@@ -68,10 +69,11 @@ export class TableVideo {
     await Promise.allSettled([...this.peers.values()].map(peer => peer.sender?.replaceTrack(track)));
   }
 
-  async receive(from, signal) {
-    if (!globalThis.RTCPeerConnection || !this.eligible(this.players.find(player => player.id === from))) return;
+  async receive(from, fromSession, signal) {
+    const player = this.players.find(item => item.id === from);
+    if (!globalThis.RTCPeerConnection || !this.eligible(player) || player.mediaSession !== fromSession) return;
     try {
-      const entry = this.peer(from);
+      const entry = this.peer(player);
       entry.queue = entry.queue.catch(() => {}).then(async () => {
         if (this.peers.get(from) !== entry) return;
         const { pc } = entry;
@@ -92,7 +94,7 @@ export class TableVideo {
             entry.sender = transceiver.sender;
             await entry.sender.replaceTrack(this.local?.getVideoTracks()[0] ?? null);
             await pc.setLocalDescription();
-            this.signal(from, { description: pc.localDescription });
+            this.signal(from, entry, { description: pc.localDescription });
           }
         }
       });
@@ -102,12 +104,14 @@ export class TableVideo {
     }
   }
 
-  signal(to, signal) { this.send({ type: 'signal', to, signal }); }
+  signal(to, entry, signal) {
+    if (this.peers.get(to) === entry) this.send({ type: 'signal', to, toSession: entry.session, signal });
+  }
 
-  peer(id) {
+  peer({ id, mediaSession }) {
     if (this.peers.has(id)) return this.peers.get(id);
     const pc = new RTCPeerConnection({ iceServers: this.iceServers });
-    const entry = { pc, remote: new MediaStream(), candidates: [], queue: Promise.resolve(), restarted: false };
+    const entry = { pc, session: mediaSession, remote: new MediaStream(), candidates: [], queue: Promise.resolve(), restarted: false };
     this.peers.set(id, entry);
     if (this.self < id) {
       const track = this.local?.getVideoTracks()[0];
@@ -115,12 +119,12 @@ export class TableVideo {
       pc.onnegotiationneeded = async () => {
         try {
           await pc.setLocalDescription();
-          this.signal(id, { description: pc.localDescription });
+          this.signal(id, entry, { description: pc.localDescription });
         } catch { this.onChange(); }
       };
     }
     pc.onicecandidate = event => {
-      if (event.candidate) this.signal(id, { candidate: event.candidate });
+      if (event.candidate) this.signal(id, entry, { candidate: event.candidate });
     };
     pc.ontrack = event => {
       entry.remote.addTrack(event.track);
@@ -138,8 +142,9 @@ export class TableVideo {
   }
 
   drop(id) {
-    this.peers.get(id)?.pc.close();
+    const entry = this.peers.get(id);
     this.peers.delete(id);
+    entry?.pc.close();
   }
 
   reset() {
