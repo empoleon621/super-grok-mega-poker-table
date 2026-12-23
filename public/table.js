@@ -36,6 +36,7 @@ export function renderTable(state) {
       oldPositions.set(node.dataset.id, { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
     }
     stage.dataset.layout = layoutKey;
+    stage.dataset.density = seated.length > 4 ? 'dense' : 'open';
     stage.style.setProperty('--occupied', Math.max(2, seated.length));
   }
   const live = hand && hand.phase !== 'complete';
@@ -74,7 +75,7 @@ export function renderTable(state) {
   const key = JSON.stringify([players.filter(p => p.seat !== null), hand, state?.self, Boolean(state)]);
   if (seats.dataset.key === key) return;
   seats.dataset.key = key;
-  const previousVideo = new Map([...seats.querySelectorAll('[data-avatar] video')].map(node => [node.parentElement.dataset.avatar, node]));
+  const previousCameras = new Map([...seats.querySelectorAll('[data-camera-for]')].map(node => [node.dataset.cameraFor, node]));
   const previousWagers = new Map([...seats.querySelectorAll('.wager')].map(node => [node.dataset.owner, node.dataset.amount]));
   seats.innerHTML = displayOrder.map((player, index) => {
     const { seat } = player;
@@ -93,22 +94,23 @@ export function renderTable(state) {
     return `<div class="seat s${seat} ${acting ? 'acting' : ''} ${winner ? 'winning' : ''}" data-id="${player.id}" style="--seat-x:${x};--seat-y:${y}">
       ${cards.length ? `<div class="hole ${entry.folded ? 'folded' : ''}">${cards.map(code => card(code, true)).join('')}</div>` : ''}
       <button class="player-seat" data-player="${player.id}">
-        <span class="avatar avatar-${seat}" data-avatar="${player.id}">${escape(Array.from(player.name)[0]?.toUpperCase())}</span>
+        <span class="avatar avatar-${seat}">${escape(Array.from(player.name)[0]?.toUpperCase())}</span>
         <span class="player-label"><b>${escape(player.name)}${own ? ' <small>(you)</small>' : ''}</b>
         <span>${player.online ? number(player.stack) : 'Offline · ' + number(player.stack)}</span></span>
         ${position ? `<span class="position">${position}</span>` : ''}
       </button>
+      <button class="seat-camera" data-camera-for="${player.id}" aria-label="Enlarge camera for ${escape(player.name)}" hidden></button>
       ${live && entry?.street ? `<div class="wager ${previousWagers.get(player.id) !== String(entry.street) ? 'wager-new' : ''}" data-owner="${player.id}" data-amount="${entry.street}"><i class="chip"></i> ${number(entry.street)}</div>` : ''}
       ${live && entry?.folded ? '<small class="seat-status">Folded</small>' : ''}
       ${live && entry && !entry.folded && !entry.stack ? '<small class="seat-status">All-in</small>' : ''}
       ${!live && entry?.rank ? `<small class="seat-status">${escape(entry.rank)}</small>` : ''}
     </div>`;
   }).join('');
-  for (const avatar of seats.querySelectorAll('[data-avatar]')) {
-    const video = previousVideo.get(avatar.dataset.avatar);
-    if (video) {
-      avatar.closest('.player-seat').classList.add('with-camera');
-      avatar.append(video);
+  for (const button of seats.querySelectorAll('[data-camera-for]')) {
+    const previousButton = previousCameras.get(button.dataset.cameraFor);
+    if (previousButton) {
+      previousButton.setAttribute('aria-label', button.getAttribute('aria-label'));
+      button.replaceWith(previousButton);
     }
   }
   if (state) animateTable(stage, state, previous, oldPositions, layoutChanged);

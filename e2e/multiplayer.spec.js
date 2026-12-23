@@ -127,10 +127,21 @@ test('independent rooms clients play, keep hole cards private and reconnect', as
 
   await host.getByRole('button', { name: 'Camera off' }).click();
   await expect(host.getByRole('button', { name: 'Camera on' })).toBeVisible();
-  await expect(guest.locator('.avatar video')).toHaveCount(1, { timeout: 15000 });
-  await expect.poll(() => guest.locator('.avatar video').evaluate(node => node.clientWidth)).toBeGreaterThan(45);
+  await expect(guest.locator('.seat-camera video')).toHaveCount(1, { timeout: 15000 });
+  const remoteCamera = guest.getByRole('button', { name: 'Enlarge camera for Dealer' });
+  await expect(remoteCamera).toBeVisible();
+  await expect.poll(() => remoteCamera.evaluate(node => node.clientWidth)).toBeGreaterThan(100);
+  const shape = await remoteCamera.evaluate(node => {
+    const rect = node.getBoundingClientRect();
+    const seat = node.closest('.seat').querySelector('.player-seat').getBoundingClientRect();
+    return { round: getComputedStyle(node).borderRadius, square: rect.width === rect.height, separate: rect.right < seat.left || rect.left > seat.right };
+  });
+  expect(shape).toEqual({ round: '50%', square: true, separate: true });
+  await remoteCamera.click();
+  await expect(guest.getByRole('dialog').locator('video')).toBeVisible();
+  await guest.getByRole('button', { name: 'Close dialog' }).click();
   await host.getByRole('button', { name: 'Camera on' }).click();
-  await expect(guest.locator('.avatar video')).toHaveCount(0);
+  await expect(guest.locator('.seat-camera video')).toHaveCount(0);
   await expect(guest.locator('body')).toHaveJSProperty('scrollWidth', 390);
 
   expect(failures).toEqual([]);
@@ -179,7 +190,7 @@ test('eight live identities can sit and a ninth cannot take an occupied seat', a
     host.send({ type: 'deal' });
     await expect.poll(() => spectator.latest.hand?.players.length).toBe(8);
     expect(spectator.latest.hand.players.every(p => p.cards.length === 0)).toBe(true);
-    expect(host.latest.hand.players.filter(p => p.cards.length > 0)).toHaveLength(1);
+    await expect.poll(() => host.latest.hand?.players.filter(p => p.cards.length > 0).length).toBe(1);
     host.send({ type: 'act', action: 'fold', hand: host.latest.number, revision: host.latest.revision });
     await expect.poll(() => host.error).toMatch(/turn/);
   } finally {

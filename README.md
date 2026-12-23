@@ -2,6 +2,8 @@
 
 Super Grok Mega Poker Table is a private Texas Hold’em table for friends. A room is shared by URL/code, supports eight seats, and requires no account. Chips and dollar equivalents are session bookkeeping only. No payments or money transfers are handled.
 
+[Play on GitHub Pages](https://empoleon621.github.io/super-grok-mega-poker-table/)
+
 ## Run locally
 
 Requirements: Node.js 22 or newer and npm.
@@ -36,7 +38,7 @@ The Pages URL stays the same when you create a new room. Each invite gets its ow
 
 ## Playing
 
-Create a room, set blinds and the chip-to-dollar reference, then share its room URL or code. Choose an open seat and record an initial buy-in. The table scales to the number of seated players. Players can edit their nicknames and turn cameras on or off. The host starts each hand. If the host disconnects, a funded seated player can deal. After 90 seconds, an inactive turn checks if possible or folds. Use fold, check, call, the preset pot sizes, or enter a raise amount. Queue **Auto check/fold** or **Call any** while waiting for your turn. The queued option runs once, clears after use, and stays active through a refresh until it runs or the hand ends. **Call any** can commit your full stack if the current bet covers it. Table chat retains the last 100 messages for room members. Click a player to inspect session results and hand history. The ledger records buy-ins and rebuys. The pot presets add the selected fraction of the pot after calling to your call, rounded down to whole chips and bounded by the legal raise range.
+Create a room, set blinds and the chip-to-dollar reference, then share its room URL or code. Choose an open seat and record an initial buy-in. The table scales to the number of seated players. Players can edit their nicknames and turn cameras on or off. Live video appears in a circle beside the player’s seat. Click or tap the circle to open a larger view. The host starts each hand. If the host disconnects, a funded seated player can deal. After 90 seconds, an inactive turn checks if possible or folds. Use fold, check, call, the preset pot sizes, or enter a raise amount. Queue **Auto check/fold** or **Call any** while waiting for your turn. The queued option runs once, clears after use, and stays active through a refresh until it runs or the hand ends. **Call any** can commit your full stack if the current bet covers it. Table chat retains the last 100 messages for room members. Click a player to inspect session results and hand history. The ledger records buy-ins and rebuys. The pot presets add the selected fraction of the pot after calling to your call, rounded down to whole chips and bounded by the legal raise range.
 
 The exchange ratio is a display convention for calculating equivalent dollar values. It does not represent an account balance or payment service. The session ledger is stored by the room and survives refreshes.
 

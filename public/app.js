@@ -25,28 +25,58 @@ function toast(message) {
   toastTimer = setTimeout(() => { notice.hidden = true; }, 5200);
 }
 
+function putVideo(container, stream) {
+  let element = container.querySelector('video');
+  if (!element) {
+    element = document.createElement('video');
+    Object.assign(element, { muted: true, autoplay: true, playsInline: true });
+    container.append(element);
+  }
+  if (element.srcObject !== stream) element.srcObject = stream;
+}
+
 function renderVideo() {
   const camera = $('#camera');
   camera.textContent = video.active ? 'Camera on' : 'Camera off';
   camera.setAttribute('aria-pressed', String(video.active));
-  for (const avatar of document.querySelectorAll('[data-avatar]')) {
-    const stream = video.stream(avatar.dataset.avatar);
-    let element = avatar.querySelector('video');
-    const player = state?.players.find(p => p.id === avatar.dataset.avatar);
-    if ((!player?.camera && player?.id !== state?.self) || !stream?.getVideoTracks().some(track => track.readyState === 'live')) {
-      avatar.closest('.player-seat').classList.remove('with-camera');
-      element?.remove();
+  const stage = $('.stage').getBoundingClientRect();
+  for (const tile of document.querySelectorAll('[data-camera-for]')) {
+    const id = tile.dataset.cameraFor;
+    const stream = video.stream(id);
+    const player = state?.players.find(p => p.id === id);
+    if ((!player?.camera && id !== state?.self) || !stream?.getVideoTracks().some(track => track.readyState === 'live')) {
+      tile.hidden = true;
+      tile.querySelector('video')?.remove();
       continue;
     }
-    if (!element) {
-      element = document.createElement('video');
-      Object.assign(element, { muted: true, autoplay: true, playsInline: true });
-      avatar.append(element);
+    const appeared = tile.hidden;
+    tile.hidden = false;
+    const seat = tile.closest('.seat').getBoundingClientRect();
+    const width = tile.offsetWidth + 8;
+    const left = seat.left - stage.left;
+    const right = stage.right - seat.right;
+    tile.dataset.side = left >= width || left >= right ? 'left' : 'right';
+    putVideo(tile, stream);
+    if (appeared && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      tile.animate([{ transform: 'scale(.78)', opacity: 0 }, { transform: 'scale(1)', opacity: 1 }],
+        { duration: 210, easing: 'ease-out' });
     }
-    avatar.closest('.player-seat').classList.add('with-camera');
-    if (element.srcObject !== stream) element.srcObject = stream;
+  }
+  if (view?.kind === 'camera') {
+    const stream = video.stream(view.id);
+    const tile = [...document.querySelectorAll('[data-camera-for]:not([hidden])')]
+      .find(node => node.dataset.cameraFor === view.id);
+    const preview = $('#camera-preview');
+    if (tile && stream) {
+      preview.querySelector('p')?.remove();
+      putVideo(preview, stream);
+    } else {
+      preview.innerHTML = '<p class="muted">Camera is off.</p>';
+    }
   }
 }
+
+window.addEventListener('resize', renderVideo);
 
 function enter(result) {
   localStorage.setItem(roomKey(result.code), result.token);
@@ -426,9 +456,14 @@ $('#dialog').addEventListener('close', () => { view = null; });
 document.addEventListener('click', event => {
   const button = event.target.closest('button');
   if (!button || button.disabled || !state) return;
-  const { seat, player, command, act, offset, preset, auto } = button.dataset;
+  const { seat, player, command, act, offset, preset, auto, cameraFor } = button.dataset;
   if (seat !== undefined && send({ type: 'seat', seat: Number(seat) })) $('#dialog').close();
   if (player) loadHistory(player);
+  if (cameraFor) {
+    const name = state.players.find(item => item.id === cameraFor)?.name ?? 'Player';
+    dialog(`${name}’s camera`, { kind: 'camera', id: cameraFor }, '<div id="camera-preview"></div>');
+    renderVideo();
+  }
   if (offset !== undefined) send({ type: 'ledger', offset: Number(offset) });
   if (act) action(act);
   if (auto) send({
