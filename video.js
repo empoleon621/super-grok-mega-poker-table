@@ -37,7 +37,7 @@ export class TableVideo {
       const generation = this.generation;
       try {
         const local = await navigator.mediaDevices.getUserMedia({
-          audio: false, video: { width: { ideal: 320 }, height: { ideal: 240 }, frameRate: { ideal: 15, max: 20 } }
+          audio: false, video: { width: { ideal: 480, max: 640 }, height: { ideal: 360, max: 480 }, frameRate: { ideal: 15, max: 20 } }
         });
         if (generation !== this.generation) {
           local.getTracks().forEach(track => track.stop());
