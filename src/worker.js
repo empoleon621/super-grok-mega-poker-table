@@ -1,6 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import { createHand, act, legalActions, publicHand, showWinnerCards } from './poker.js';
-import { applyBuyIn, config, integer, nickname, snapshot, SEATS, TURN_MS } from './session.js';
+import { applyBuyIn, config, dealDelay, integer, nickname, nextDealTime, snapshot, DEFAULT_DEAL_DELAY, SEATS, TURN_MS } from './session.js';
 
 const ROOM_CODE = /^[A-Z2-9]{10}$/;
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -110,7 +110,7 @@ export class PokerRoom extends DurableObject {
       if (path === '/create') {
         const { settings, roomCode, name } = await request.json();
         if (this.room) return json({}, 409);
-        const room = { code: roomCode, settings, players: [], number: 0, issued: 0, hand: null, deadline: null };
+        const room = { code: roomCode, settings, players: [], number: 0, issued: 0, hand: null, deadline: null, nextDealAt: null, paused: false };
         const result = this.identity(room, name);
         room.host = room.players[0].id;
         this.persist(room);
@@ -176,7 +176,9 @@ export class PokerRoom extends DurableObject {
       const player = room.players.find(item => item.id === session.id);
       if (!player) continue;
       this.send(socket, { type: 'state', state: {
-        self: player.id, host: room.host, code: room.code, settings: room.settings, players,
+        self: player.id, host: room.host, code: room.code,
+        settings: { dealDelay: DEFAULT_DEAL_DELAY, ...room.settings }, players,
+        nextDealAt: room.nextDealAt ?? null, paused: Boolean(room.paused),
         number: room.number, revision: room.revision, deadline: room.deadline,
         autoAction: room.autoActions?.[player.id] ?? null,
         hand: room.hand ? publicHand(room.hand, player.id) : null,
@@ -202,7 +204,7 @@ export class PokerRoom extends DurableObject {
         this.send(socket, { type: 'ice', servers: this.iceServers });
         const chat = this.sql.exec('SELECT data FROM chat ORDER BY id DESC LIMIT 100').toArray();
         this.send(socket, { type: 'chat-history', entries: chat.reverse().map(row => JSON.parse(row.data)) });
-        this.broadcast();
+        await this.updatePresence();
         return;
       }
       if (message.type === 'chat') {
@@ -289,24 +291,13 @@ export class PokerRoom extends DurableObject {
         }
         ledger = applyBuyIn(room, player, message.amount);
         break;
-      case 'deal': {
-        if (playing) throw new Error('A hand is already in progress.');
-        const online = new Set(this.ctx.getWebSockets().filter(ws => ws.readyState === 1).map(ws => ws.deserializeAttachment()?.id));
-        const seated = room.players.filter(item => item.seat !== null && item.stack > 0 && online.has(item.id))
-          .sort((a, b) => a.seat - b.seat);
-        if (id !== room.host && (online.has(room.host) || !seated.some(item => item.id === id))) {
-          throw new Error('The host deals the next hand.');
-        }
-        if (seated.length < 2) throw new Error('Two online players need seats and chips.');
-        const previous = room.hand;
-        const anchor = seated.length === 2 && previous ? previous.bigBlindSeat : previous?.dealerSeat;
-        const next = seated.find(item => item.seat > (anchor ?? -1)) ?? seated[0];
-        const dealer = seated.length === 2 && previous ? seated.find(item => item !== next) : next;
-        room.hand = createHand(seated.map(({ id, seat, stack }) => ({ id, seat, stack })), dealer.seat, room.settings);
-        room.number++;
-        room.autoActions = {};
-        return this.updateHand(room);
-      }
+      case 'table-settings':
+        if (id !== room.host) throw new Error('Only the host can change table settings.');
+        if (typeof message.paused !== 'boolean') throw new Error('Choose whether to pause dealing.');
+        room.settings.dealDelay = dealDelay(message.dealDelay);
+        if (room.paused !== message.paused || room.settings.dealDelay !== this.room.settings.dealDelay) room.nextDealAt = null;
+        room.paused = message.paused;
+        break;
       case 'act':
         if (!playing || player.seat === null || message.hand !== room.number || message.revision !== room.revision) {
           throw new Error('The table has moved on. Try again on your turn.');
@@ -335,16 +326,54 @@ export class PokerRoom extends DurableObject {
       default:
         throw new Error('Unknown table action.');
     }
+    room.nextDealAt = nextDealTime(room, this.fundedPlayers(room).length);
+    const previousAlarm = this.room.deadline ?? this.room.nextDealAt;
     this.persist(room, ledger);
     this.broadcast();
+    await this.scheduleAlarm(previousAlarm, room.deadline ?? room.nextDealAt);
+  }
+
+  fundedPlayers(room) {
+    const online = this.presence(this.ctx.getWebSockets());
+    return room.players.filter(player => player.seat !== null && player.stack > 0 && online.has(player.id))
+      .sort((a, b) => a.seat - b.seat);
+  }
+
+  scheduleAlarm(previous, next) {
+    if (next === previous) return;
+    return next ? this.ctx.storage.setAlarm(next) : this.ctx.storage.deleteAlarm();
+  }
+
+  async updatePresence() {
+    const room = this.room;
+    const next = nextDealTime(room, this.fundedPlayers(room).length);
+    if (next !== (room.nextDealAt ?? null)) {
+      this.persist({ ...room, nextDealAt: next });
+      this.broadcast();
+      await this.scheduleAlarm(room.deadline ?? room.nextDealAt, room.deadline ?? next);
+    } else this.broadcast();
+  }
+
+  async dealHand(room, seated) {
+    const previous = room.hand;
+    const anchor = seated.length === 2 && previous ? previous.bigBlindSeat : previous?.dealerSeat;
+    const next = seated.find(item => item.seat > (anchor ?? -1)) ?? seated[0];
+    const dealer = seated.length === 2 && previous ? seated.find(item => item !== next) : next;
+    room.hand = createHand(seated.map(({ id, seat, stack }) => ({ id, seat, stack })), dealer.seat, room.settings);
+    room.number++;
+    room.autoActions = {};
+    room.nextDealAt = null;
+    await this.updateHand(room);
   }
 
   async updateHand(room) {
+    const previousAlarm = this.room.deadline ?? this.room.nextDealAt;
     while (true) {
       for (const entry of room.hand.players) room.players.find(item => item.id === entry.id).stack = entry.stack;
       const complete = room.hand.phase === 'complete';
       room.revision = (room.revision ?? 0) + 1;
       room.deadline = complete ? null : Date.now() + TURN_MS;
+      room.nextDealAt = nextDealTime(room, complete ? this.fundedPlayers(room).length : 0);
       if (complete) room.autoActions = {};
       this.persist(room, undefined, complete ? snapshot(room) : undefined);
       this.broadcast();
@@ -358,15 +387,21 @@ export class PokerRoom extends DurableObject {
       delete room.autoActions[actor.id];
       room.hand = act(room.hand, actor.seat, { type });
     }
-    if (room.deadline) await this.ctx.storage.setAlarm(room.deadline);
-    else await this.ctx.storage.deleteAlarm();
+    await this.scheduleAlarm(previousAlarm, room.deadline ?? room.nextDealAt);
   }
 
   async alarm() {
     const room = this.room;
-    if (!room?.deadline) return;
-    if (room.deadline > Date.now()) {
-      await this.ctx.storage.setAlarm(room.deadline);
+    const due = room?.deadline ?? room?.nextDealAt;
+    if (!due) return;
+    if (due > Date.now()) {
+      await this.ctx.storage.setAlarm(due);
+      return;
+    }
+    if (!room.deadline) {
+      const seated = this.fundedPlayers(room);
+      if (room.paused || seated.length < 2) await this.updatePresence();
+      else await this.dealHand(structuredClone(room), seated);
       return;
     }
     const seat = room.hand.currentSeat;
@@ -377,12 +412,12 @@ export class PokerRoom extends DurableObject {
     });
   }
 
-  webSocketClose(socket) {
+  async webSocketClose(socket) {
     socket.serializeAttachment(null);
-    this.broadcast();
+    await this.updatePresence();
   }
 
   webSocketError(socket) {
-    this.webSocketClose(socket);
+    return this.webSocketClose(socket);
   }
 }

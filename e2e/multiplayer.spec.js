@@ -26,6 +26,12 @@ test('independent rooms clients play, keep hole cards private and reconnect', as
   await host.getByLabel('Table name').fill('Friday Table');
   await host.getByRole('button', { name: 'Create table' }).click();
   await expect(host.getByRole('heading', { name: 'Friday Table' })).toBeVisible();
+  await host.getByRole('button', { name: 'Pause dealing' }).click();
+  await expect(host.getByRole('button', { name: 'Resume dealing' })).toBeVisible();
+  await host.getByRole('button', { name: /Deal delay/ }).click();
+  await host.getByRole('dialog').getByLabel('Seconds between hands').fill('3');
+  await host.getByRole('button', { name: 'Save deal delay' }).click();
+  await expect(host.getByRole('button', { name: 'Deal delay · 3s' })).toBeVisible();
   await host.getByRole('button', { name: 'Copy invite', exact: true }).click();
   await expect(host.getByRole('status')).toHaveText('Invite link copied.');
 
@@ -69,7 +75,11 @@ test('independent rooms clients play, keep hole cards private and reconnect', as
   await guest.getByRole('button', { name: 'Send', exact: true }).click();
   await expect(host.getByRole('log')).toContainText('Good luck! <b>Everyone</b>');
   await expect(guest.getByRole('textbox', { name: 'Chat message' })).toHaveValue('');
-  await host.getByRole('button', { name: 'Deal first hand' }).click();
+  await host.getByRole('button', { name: 'Resume dealing' }).click();
+  await expect(host.getByText('Next hand in')).toBeVisible();
+  await expect(host.getByText('Your turn')).toBeVisible({ timeout: 9000 });
+  await host.getByRole('button', { name: 'Pause dealing' }).click();
+  await expect(host.getByRole('button', { name: 'Resume dealing' })).toBeVisible();
 
   await expect(host.getByText('Your turn')).toBeVisible();
   await expect(guest.locator('.hole .face')).toHaveCount(2);
@@ -122,8 +132,10 @@ test('independent rooms clients play, keep hole cards private and reconnect', as
   await expect(guest.getByRole('dialog')).toContainText('Rebuy');
   await expect(guest.getByRole('dialog')).toContainText('$5.00');
   await guest.getByRole('button', { name: 'Close dialog' }).click();
-  await host.getByRole('button', { name: 'Deal next hand' }).click();
-  await expect(guest.getByText('Your turn')).toBeVisible();
+  await host.getByRole('button', { name: 'Resume dealing' }).click();
+  await expect(guest.getByText('Your turn')).toBeVisible({ timeout: 9000 });
+  await host.getByRole('button', { name: 'Pause dealing' }).click();
+  await expect(host.getByRole('button', { name: 'Resume dealing' })).toBeVisible();
   await autoCheck.click();
   await expect(autoCheck).toHaveAttribute('aria-pressed', 'true');
   await autoCheck.click();
@@ -144,6 +156,13 @@ test('independent rooms clients play, keep hole cards private and reconnect', as
   await host.reload();
   await expect(host.locator('.winning .hole .face')).toHaveCount(2);
   await expect(host.locator('.seat:not(.winning) .hole .face')).toHaveCount(0);
+  await expect(host.getByText('Dealing paused.')).toBeVisible();
+  await guest.getByRole('button', { name: 'Settle up', exact: true }).click();
+  await expect(guest.getByRole('dialog')).toContainText('1 suggested payment.');
+  const payment = guest.getByRole('dialog').locator('tbody tr');
+  await expect(payment).toContainText('Dealer');
+  await expect(payment).toContainText('River Two');
+  await guest.getByRole('button', { name: 'Close dialog' }).click();
 
   await host.getByRole('button', { name: 'Camera off' }).click();
   await expect(host.getByRole('button', { name: 'Camera on' })).toBeVisible();
@@ -174,7 +193,7 @@ test('independent rooms clients play, keep hole cards private and reconnect', as
 
 test('eight live identities can sit and a ninth cannot take an occupied seat', async ({ request, baseURL }) => {
   const apiOrigin = process.env.FELT_HOUSE_TEST_API_URL || baseURL;
-  const created = await request.post(new URL('/api/rooms', apiOrigin).href, { data: { nickname: 'Host' } });
+  const created = await request.post(new URL('/api/rooms', apiOrigin).href, { data: { nickname: 'Host', dealDelay: 3 } });
   expect(created.status()).toBe(201);
   const { code, token } = await created.json();
   const url = new URL(`/api/rooms/${code}/socket`, apiOrigin);
@@ -210,12 +229,21 @@ test('eight live identities can sit and a ninth cannot take an occupied seat', a
     await expect.poll(() => spectator.error).toMatch(/occupied/);
     for (const player of players) player.send({ type: 'buyin', amount: 200 });
     await expect.poll(() => host.latest.players.filter(p => p.stack === 200).length).toBe(8);
-    host.send({ type: 'deal' });
-    await expect.poll(() => spectator.latest.hand?.players.length).toBe(8);
+    await expect.poll(() => spectator.latest.hand?.players.length, { timeout: 9000 }).toBe(8);
     expect(spectator.latest.hand.players.every(p => p.cards.length === 0)).toBe(true);
     await expect.poll(() => host.latest.hand?.players.filter(p => p.cards.length > 0).length).toBe(1);
     host.send({ type: 'act', action: 'fold', hand: host.latest.number, revision: host.latest.revision });
     await expect.poll(() => host.error).toMatch(/turn/);
+    for (let i = 0; i < 7; i++) {
+      const revision = spectator.latest.revision;
+      const actor = players[spectator.latest.hand.currentSeat];
+      actor.send({ type: 'act', action: 'fold', hand: 1, revision });
+      await expect.poll(() => spectator.latest.revision).toBeGreaterThan(revision);
+    }
+    expect(spectator.latest.hand.phase).toBe('complete');
+    expect(spectator.latest.nextDealAt).toBeGreaterThan(Date.now());
+    await expect.poll(() => spectator.latest.number, { timeout: 9000 }).toBe(2);
+    expect(spectator.latest.hand.phase).toBe('preflop');
   } finally {
     for (const socket of sockets) socket.close();
   }

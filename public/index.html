@@ -46,12 +46,13 @@
       <form id="create-form">
         <label>Nickname<input name="nickname" maxlength="20" placeholder="e.g. River" autocomplete="nickname" required></label>
         <label>Table name<input name="name" maxlength="32" placeholder="Friends table"></label>
-        <details><summary>Blinds &amp; conversion</summary>
+        <details><summary>Table settings</summary>
           <div class="pair">
             <label>Small blind<input name="small" type="number" value="10" min="1" max="499999" required></label>
             <label>Big blind<input name="big" type="number" value="20" min="2" max="500000" required></label>
             <label>Dollars<input name="dollars" type="number" value="20" min=".01" max="10000" step=".01" required></label>
             <label>Chips<input name="chips" type="number" value="2000" min="1" max="1000000" required></label>
+            <label>Seconds between hands<input name="dealDelay" type="number" value="8" min="3" max="20" required></label>
           </div>
         </details>
         <button class="primary wide">Create table</button>
