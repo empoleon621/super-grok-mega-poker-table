@@ -171,7 +171,8 @@ function formHandler(form, handler) {
 formHandler($('#create-form'), async values => {
   enter(await post('/api/rooms', {
     nickname: values.nickname, name: values.name, small: Number(values.small), big: Number(values.big),
-    dollarsCents: Math.round(Number(values.dollars) * 100), chips: Number(values.chips)
+    dollarsCents: Math.round(Number(values.dollars) * 100), chips: Number(values.chips),
+    dealDelay: Number(values.dealDelay)
   }));
 });
 
@@ -211,6 +212,7 @@ function render() {
   renderRail();
   renderActions();
   if (view?.kind === 'history' && view.number !== completedHands()) loadHistory(view.id);
+  if (view?.kind === 'settlement') renderSettlement();
 }
 
 const self = () => state.players.find(player => player.id === state.self);
@@ -259,12 +261,12 @@ function renderSeatPicker() {
 function renderRail() {
   const me = self();
   const seats = state.players.filter(p => p.seat !== null).sort((a, b) => a.seat - b.seat);
-  const key = JSON.stringify([seats, me, canChange()]);
+  const key = JSON.stringify([seats, me, canChange(), state.paused, state.settings.dealDelay]);
   if (railKey === key) return;
   railKey = key;
   const settings = state.settings;
   $('#session').innerHTML = `
-    <div class="rail-title"><h2>Session</h2><button class="quiet" data-command="ledger">Ledger</button></div>
+    <div class="rail-title"><h2>Session</h2><div class="bet-row"><button class="quiet" data-command="ledger">Ledger</button><button class="quiet" data-command="settlement">Settle up</button></div></div>
     <div class="room-meta"><button class="room-code" data-command="invite" aria-label="Copy invite for room ${state.code}">${state.code} <span>⧉</span></button>
     <small>${dollars(settings.chips, settings)} = ${number(settings.chips)} chips</small></div>
     <div class="section-title"><h3>Players</h3><span>${seats.length} / 8</span></div>
@@ -274,6 +276,8 @@ function renderRail() {
       <span class="net ${p.netChips < 0 ? 'loss' : 'gain'}">${signed(p.netChips, settings)}</span>
     </button>`).join('') : '<p class="muted">Choose a seat to join the table.</p>'}</div>
     <div class="rail-footer">
+    ${state.self === state.host ? `<button class="quiet" data-command="pause-deal">${state.paused ? 'Resume dealing' : 'Pause dealing'}</button>
+    <button class="quiet" data-command="deal-settings">Deal delay · ${state.settings.dealDelay}s</button>` : ''}
     <button class="quiet" data-command="nickname">Edit nickname</button>
     ${me.seat !== null ? `<button class="quiet" data-command="choose-seat" ${canChange() ? '' : 'disabled'}>Change seat</button>
       <button class="quiet" data-command="stand" ${canChange() ? '' : 'disabled'}>Stand up</button>
@@ -286,7 +290,7 @@ function renderActions() {
   const legal = state.legal;
   const me = self();
   const playing = currentHand();
-  const key = JSON.stringify([state.number, state.revision, state.deadline, connection.ready, me.seat,
+  const key = JSON.stringify([state.number, state.revision, state.deadline, state.nextDealAt, state.paused, connection.ready, me.seat,
     me.stack, state.autoAction, hand?.canShowCards, hand?.revealedBy, state.players.map(p => [p.id, p.seat, p.online, p.stack, p.name])]);
   if (key === actionKey) return;
   const oldInput = $('#bet-amount');
@@ -316,15 +320,14 @@ function renderActions() {
         <button class="quiet" data-auto="call-any" aria-pressed="${state.autoAction === 'call-any'}" title="Check if possible. Otherwise call up to your full stack.">Call any</button>
       </div>` : ''}`;
   } else {
-    const ready = state.players.filter(p => p.online && p.seat !== null && p.stack > 0);
-    const mayDeal = state.self === state.host || (!state.players.some(p => p.id === state.host && p.online) && ready.includes(me));
-    const hint = me.seat === null ? 'Choose an open seat to play.' : !me.stack ? 'Buy in to join the next hand.'
-      : ready.length < 2 ? 'Waiting for a second player with chips.' : mayDeal ? 'Ready to deal.' : 'Waiting for the host to deal.';
+    const hint = state.nextDealAt ? 'Next hand in <span id="deal-countdown"></span>'
+      : state.paused ? 'Dealing paused.'
+      : me.seat === null ? 'Choose an open seat to play.'
+      : !me.stack ? 'Buy in to join the next hand.'
+      : 'Waiting for a second player with chips.';
     actions.innerHTML = `<div class="action-status">${hint}${hand?.results?.length ? ' <button class="result-link" data-command="result">Last hand</button>' : ''}</div><div class="bet-row">
       ${hand?.canShowCards ? '<button class="quiet" data-command="show-cards" title="Reveal both cards to the table">Show cards</button>' : ''}
-      ${mayDeal && ready.length > 1
-      ? `<button class="primary" data-command="deal">${state.number ? 'Deal next hand' : 'Deal first hand'}</button>`
-      : me.seat !== null && !me.stack ? '<button class="primary" data-command="buyin">Buy in</button>' : ''}</div>`;
+      ${me.seat !== null && !me.stack ? '<button class="primary" data-command="buyin">Buy in</button>' : ''}</div>`;
   }
   if (editing && preserved !== null) $('#bet-amount')?.focus();
   timer();
@@ -332,6 +335,8 @@ function renderActions() {
 
 function timer() {
   const clock = $('#clock');
+  const next = $('#deal-countdown');
+  if (next && state?.nextDealAt) next.textContent = `${Math.max(0, Math.ceil((state.nextDealAt - Date.now()) / 1000))}s`;
   if (clock && state?.deadline) clock.textContent = `${Math.max(0, Math.ceil((state.deadline - Date.now()) / 1000))}s`;
 }
 setInterval(timer, 500);
@@ -341,6 +346,7 @@ function action(action, amount) {
 }
 
 function dialog(title, kind, html = '') {
+  view?.worker?.terminate();
   view = kind;
   $('#dialog-title').textContent = title;
   $('#dialog-body').innerHTML = html;
@@ -424,6 +430,63 @@ function renderLedger() {
     ${view.entries.length === 50 ? `<button class="quiet" data-offset="${view.offset + 50}">Older</button>` : ''}</div>`;
 }
 
+function dealSettings() {
+  dialog('Deal delay', { kind: 'settings' }, `
+    <form class="dialog-form" id="deal-settings">
+      <label>Seconds between hands<input name="delay" type="number" min="3" max="20" step="1" value="${state.settings.dealDelay}" required></label>
+      <button class="primary">Save deal delay</button>
+    </form>`);
+  formHandler($('#deal-settings'), async values => {
+    if (send({ type: 'table-settings', paused: state.paused, dealDelay: Number(values.delay) })) $('#dialog').close();
+  });
+}
+
+function renderSettlement() {
+  const settlement = view;
+  const body = $('#dialog-body');
+  const unsettled = Boolean(currentHand() || state.nextDealAt);
+  const players = state.players.filter(p => p.buyIns > 0);
+  const key = JSON.stringify([unsettled, players.map(p => [p.id, p.name, p.stack - p.buyIns])]);
+  if (settlement.key === key) return;
+  settlement.key = key;
+  settlement.worker?.terminate();
+  if (unsettled) {
+    body.innerHTML = '<p class="muted">Pause dealing and finish the current hand to calculate payouts.</p>';
+    return;
+  }
+  body.innerHTML = '<p class="muted" role="status">Calculating the fewest direct payments…</p>';
+  const worker = new Worker(new URL('./settlement-worker.js', import.meta.url), { type: 'module' });
+  settlement.worker = worker;
+  worker.onerror = () => {
+    if (view === settlement) body.textContent = 'Unable to calculate payouts. Reopen Settle up to try again.';
+    worker.terminate();
+  };
+  worker.onmessage = ({ data }) => {
+    worker.terminate();
+    if (view !== settlement || settlement.key !== key) return;
+    if (data.error) {
+      body.textContent = data.error;
+      return;
+    }
+    if (!data.payments.length) {
+      body.innerHTML = '<p class="muted">No payments are due.</p>';
+      return;
+    }
+    const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+    const name = id => {
+      const index = players.findIndex(p => p.id === id);
+      const player = players[index];
+      return escape(players.filter(p => p.name === player.name).length > 1
+        ? `${player.name} (player ${index + 1})` : player.name);
+    };
+    body.innerHTML = `<p class="muted">${data.payments.length} suggested ${data.payments.length === 1 ? 'payment' : 'payments'}. Based on each player’s stack minus their recorded buy-ins. No money is transferred here.</p>
+      <div class="ledger-scroll"><table><thead><tr><th scope="col">Pays</th><th scope="col">Receives</th><th scope="col">Amount</th></tr></thead>
+      <tbody>${data.payments.map(payment => `<tr><td>${name(payment.from)}</td><td>${name(payment.to)}</td>
+        <td>${usd.format(payment.cents / 100)}</td></tr>`).join('')}</tbody></table></div>`;
+  };
+  worker.postMessage({ players, settings: state.settings });
+}
+
 function showResult() {
   const playerName = seat => {
     const entry = state.hand.players.find(p => p.seat === Number(seat));
@@ -458,7 +521,10 @@ $('#camera').onclick = async () => {
   finally { button.disabled = !connection.ready || self().seat === null; }
 };
 
-$('#dialog').addEventListener('close', () => { view = null; });
+$('#dialog').addEventListener('close', () => {
+  view?.worker?.terminate();
+  view = null;
+});
 
 document.addEventListener('click', event => {
   const button = event.target.closest('button');
@@ -479,7 +545,14 @@ document.addEventListener('click', event => {
   });
   if (preset) $('#bet-amount').value = presetAmount(state.legal, myHand().street, state.hand.pot, Number(preset));
   switch (command) {
-    case 'deal': send({ type: 'deal' }); break;
+    case 'pause-deal':
+      send({ type: 'table-settings', paused: !state.paused, dealDelay: state.settings.dealDelay });
+      break;
+    case 'deal-settings': dealSettings(); break;
+    case 'settlement':
+      dialog('Settle up', { kind: 'settlement' });
+      renderSettlement();
+      break;
     case 'choose-seat':
       dialog('Choose a seat', { kind: 'seats' });
       renderSeatPicker();
