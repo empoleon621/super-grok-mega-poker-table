@@ -1,0 +1,369 @@
+import { DurableObject } from 'cloudflare:workers';
+import { createHand, act, legalActions, publicHand } from './poker.js';
+import { applyBuyIn, config, integer, nickname, snapshot, SEATS, TURN_MS } from './session.js';
+
+const ROOM_CODE = /^[A-Z2-9]{10}$/;
+const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const TOKEN = /^[a-f\d-]{36}$/;
+const json = (data, status = 200) => Response.json(data, {
+  status, headers: { 'Cache-Control': 'no-store' }
+});
+
+function code() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(10)), n => ALPHABET[n % 32]).join('');
+}
+
+async function input(request) {
+  let raw = await request.text();
+  if (raw.length > 4096) throw new Error('Request is too large.');
+  return JSON.parse(raw);
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
+    const origin = request.headers.get('Origin');
+    const crossOrigin = origin && origin !== url.origin;
+    if (crossOrigin && origin !== env.PUBLIC_APP_ORIGIN) {
+      return json({ error: 'Open the table on an allowed site.' }, 403);
+    }
+    const headers = crossOrigin ? {
+      'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Methods': 'POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type', Vary: 'Origin'
+    } : {};
+    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers });
+    const response = await route(request, env, url);
+    if (!crossOrigin || response.status === 101) return response;
+    const outgoing = new Response(response.body, response);
+    for (const [name, value] of Object.entries(headers)) outgoing.headers.set(name, value);
+    return outgoing;
+  }
+};
+
+async function route(request, env, url) {
+  try {
+    if (url.pathname === '/api/rooms' && request.method === 'POST') {
+      const body = await input(request);
+      const settings = config(body);
+      for (let i = 0; i < 3; i++) {
+        const roomCode = code();
+        const response = await env.ROOMS.getByName(roomCode).fetch('https://room/create', {
+          method: 'POST', body: JSON.stringify({ settings, roomCode, name: body.nickname })
+        });
+        if (response.status !== 409) return response;
+      }
+      return json({ error: 'Could not allocate a room. Try again.' }, 503);
+    }
+    const match = url.pathname.match(/^\/api\/rooms\/([^/]+)\/(join|socket)$/);
+    if (!match || !ROOM_CODE.test(match[1])) return json({ error: 'Room not found.' }, 404);
+    const room = env.ROOMS.getByName(match[1]);
+    if (match[2] === 'socket' && request.headers.get('Upgrade')?.toLowerCase() === 'websocket') {
+      return room.fetch(new Request('https://room/socket', request));
+    }
+    if (match[2] === 'join' && request.method === 'POST') {
+      const body = await input(request);
+      return room.fetch('https://room/join', { method: 'POST', body: JSON.stringify(body) });
+    }
+    return json({ error: 'Unsupported request.' }, 405);
+  } catch (error) {
+    return json({ error: error instanceof SyntaxError ? 'Invalid request.' : error.message }, 400);
+  }
+}
+
+export class PokerRoom extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    this.sql.exec('CREATE TABLE IF NOT EXISTS room (id INTEGER PRIMARY KEY, data TEXT NOT NULL)');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS chat (id INTEGER PRIMARY KEY, data TEXT NOT NULL)');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS ledger (id INTEGER PRIMARY KEY, data TEXT NOT NULL)');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS history (hand INTEGER PRIMARY KEY, data TEXT NOT NULL)');
+    const saved = this.sql.exec('SELECT data FROM room WHERE id = 1').toArray()[0];
+    this.room = saved ? JSON.parse(saved.data) : null;
+    this.iceServers = [{ urls: 'stun:stun.l.google.com:19302' }];
+    if (env.ICE_STUN_URL) this.iceServers = [{ urls: env.ICE_STUN_URL }];
+  }
+
+  persist(room, ledger, history) {
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec('INSERT OR REPLACE INTO room VALUES (1, ?)', JSON.stringify(room));
+      if (ledger) this.sql.exec('INSERT INTO ledger(data) VALUES (?)', JSON.stringify(ledger));
+      if (history) this.sql.exec('INSERT INTO history VALUES (?, ?)', room.number, JSON.stringify(history));
+    });
+    this.room = room;
+  }
+
+  identity(room, name) {
+    if (room.players.length >= 64) throw new Error('This room has reached its guest limit.');
+    const player = {
+      id: crypto.randomUUID(), token: crypto.randomUUID(), name: nickname(name),
+      seat: null, stack: 0, buyIns: 0
+    };
+    room.players.push(player);
+    return { code: room.code, token: player.token };
+  }
+
+  async fetch(request) {
+    const path = new URL(request.url).pathname;
+    try {
+      if (path === '/create') {
+        const { settings, roomCode, name } = await request.json();
+        if (this.room) return json({}, 409);
+        const room = { code: roomCode, settings, players: [], number: 0, issued: 0, hand: null, deadline: null };
+        const result = this.identity(room, name);
+        room.host = room.players[0].id;
+        this.persist(room);
+        return json(result, 201);
+      }
+      if (!this.room) return json({ error: 'Room not found.' }, 404);
+      if (path === '/join') {
+        const { name, token } = await request.json();
+        if (typeof token === 'string' && TOKEN.test(token)) {
+          if (this.room.players.some(player => player.token === token)) return json({ code: this.room.code, token });
+          return json({ error: 'This browser’s seat key is no longer valid.' }, 401);
+        }
+        const room = structuredClone(this.room);
+        const result = this.identity(room, name);
+        this.persist(room);
+        return json(result, 201);
+      }
+      const [client, server] = Object.values(new WebSocketPair());
+      this.ctx.acceptWebSocket(server);
+      return new Response(null, { status: 101, webSocket: client });
+    } catch (error) {
+      return json({ error: error.message }, 400);
+    }
+  }
+
+  send(socket, payload) {
+    if (socket.readyState === 1) {
+      try { socket.send(JSON.stringify(payload)); } catch { /* Connection closed during send. */ }
+    }
+  }
+
+  broadcast() {
+    const room = this.room;
+    const sockets = this.ctx.getWebSockets();
+    const presence = new Map();
+    for (const socket of sockets) {
+      const session = socket.deserializeAttachment();
+      if (socket.readyState === 1 && session) {
+        presence.set(session.id, Boolean(presence.get(session.id) || session.camera));
+      }
+    }
+    const players = room.players.map(({ id, name, seat, stack, buyIns }) => ({
+      id, name, seat, stack, buyIns,
+      netChips: stack - buyIns + (room.hand?.phase !== 'complete'
+        ? room.hand?.players.find(p => p.id === id)?.committed ?? 0 : 0),
+      online: presence.has(id), camera: presence.get(id) || false
+    }));
+    for (const socket of sockets) {
+      const session = socket.deserializeAttachment();
+      if (!session) continue;
+      const player = room.players.find(item => item.id === session.id);
+      if (!player) continue;
+      this.send(socket, { type: 'state', state: {
+        self: player.id, host: room.host, code: room.code, settings: room.settings, players,
+        number: room.number, revision: room.revision, deadline: room.deadline,
+        autoAction: room.autoActions?.[player.id] ?? null,
+        hand: room.hand ? publicHand(room.hand, player.id) : null,
+        legal: room.hand ? legalActions(room.hand, player.seat) : null
+      } });
+    }
+  }
+
+  async webSocketMessage(socket, raw) {
+    try {
+      if (typeof raw !== 'string' || raw.length > 32_768) throw new Error('Invalid message.');
+      const message = JSON.parse(raw);
+      const session = socket.deserializeAttachment();
+      if (!session) {
+        const player = message.type === 'auth' && this.room.players.find(item => item.token === message.token);
+        if (!player) return socket.close(1008, 'Invalid seat key');
+        for (const old of this.ctx.getWebSockets()) {
+          if (old === socket || old.deserializeAttachment()?.id !== player.id) continue;
+          old.serializeAttachment(null);
+          old.close(4001, 'Table opened in another tab');
+        }
+        socket.serializeAttachment({ id: player.id, camera: false });
+        this.send(socket, { type: 'ice', servers: this.iceServers });
+        const chat = this.sql.exec('SELECT data FROM chat ORDER BY id DESC LIMIT 100').toArray();
+        this.send(socket, { type: 'chat-history', entries: chat.reverse().map(row => JSON.parse(row.data)) });
+        this.broadcast();
+        return;
+      }
+      if (message.type === 'chat') {
+        const text = typeof message.text === 'string' ? message.text.trim() : '';
+        if (!text || text.length > 300) throw new Error('Enter a message of up to 300 characters.');
+        const time = Date.now();
+        if (time - (session.messageAt ?? 0) < 650) throw new Error('Wait a moment before sending another message.');
+        const player = this.room.players.find(item => item.id === session.id);
+        const entry = { text, name: player.name, player: player.id, time };
+        const { id } = this.sql.exec('INSERT INTO chat(data) VALUES (?) RETURNING id', JSON.stringify(entry)).one();
+        if (id > 100) this.sql.exec('DELETE FROM chat WHERE id <= ?', id - 100);
+        socket.serializeAttachment({ ...session, messageAt: time });
+        for (const target of this.ctx.getWebSockets()) {
+          if (target.deserializeAttachment()) this.send(target, { type: 'chat', entry });
+        }
+        return;
+      }
+      if (message.type === 'signal') {
+        if (message.to === session.id || !message.signal || typeof message.signal !== 'object') return;
+        const from = this.room.players.find(player => player.id === session.id);
+        const to = this.room.players.find(player => player.id === message.to);
+        if (from?.seat === null || !to || to.seat === null) return;
+        for (const target of this.ctx.getWebSockets()) {
+          const other = target.deserializeAttachment();
+          if (other?.id === to.id && (other.camera || session.camera)) {
+            this.send(target, { type: 'signal', from: session.id, signal: message.signal });
+          }
+        }
+        return;
+      }
+      if (message.type === 'camera') {
+        const player = this.room.players.find(item => item.id === session.id);
+        const camera = player.seat !== null && message.enabled === true;
+        if (camera === session.camera) return;
+        socket.serializeAttachment({ ...session, camera });
+        this.broadcast();
+        return;
+      }
+      if (message.type === 'ledger') {
+        const entries = this.sql.exec('SELECT data FROM ledger ORDER BY id DESC LIMIT 50 OFFSET ?', integer(message.offset ?? 0, 'Offset', 0, 1_000_000)).toArray();
+        this.send(socket, { type: 'ledger', offset: message.offset ?? 0, entries: entries.map(row => JSON.parse(row.data)) });
+        return;
+      }
+      if (message.type === 'history') {
+        const subject = this.room.players.find(item => item.id === message.id);
+        if (!subject) throw new Error('Player not found.');
+        const rows = this.sql.exec('SELECT hand, data FROM history WHERE hand > ? ORDER BY hand LIMIT 250', integer(message.after ?? 0, 'Hand', 0, 1_000_000)).toArray();
+        this.send(socket, { type: 'history', id: subject.id, after: message.after ?? 0, points: rows.map(row => [
+          row.hand, JSON.parse(row.data).find(([id]) => id === subject.id)?.[1] ?? 0
+        ]) });
+        return;
+      }
+      await this.change(session.id, message, socket);
+    } catch (error) {
+      this.send(socket, { type: 'error', message: error instanceof SyntaxError ? 'Invalid message.' : error.message });
+    }
+  }
+
+  async change(id, message, socket) {
+    const room = structuredClone(this.room);
+    const player = room.players.find(item => item.id === id);
+    const playing = room.hand && room.hand.phase !== 'complete';
+    let ledger;
+    switch (message.type) {
+      case 'nickname':
+        player.name = nickname(message.name);
+        break;
+      case 'seat': {
+        if (playing && room.hand.players.some(item => item.seat === player.seat)) {
+          throw new Error('Change seats after the hand ends.');
+        }
+        const seat = message.seat === null ? null : integer(message.seat, 'Seat', 0, SEATS - 1);
+        if (room.players.some(item => item.id !== id && item.seat === seat && seat !== null)) {
+          throw new Error('That seat is occupied.');
+        }
+        player.seat = seat;
+        if (seat === null && socket) socket.serializeAttachment({ ...socket.deserializeAttachment(), camera: false });
+        break;
+      }
+      case 'buyin':
+        if (player.seat === null) throw new Error('Choose a seat first.');
+        if (playing && room.hand.players.some(item => item.seat === player.seat)) {
+          throw new Error('Add chips after the hand ends.');
+        }
+        ledger = applyBuyIn(room, player, message.amount);
+        break;
+      case 'deal': {
+        if (playing) throw new Error('A hand is already in progress.');
+        const online = new Set(this.ctx.getWebSockets().filter(ws => ws.readyState === 1).map(ws => ws.deserializeAttachment()?.id));
+        const seated = room.players.filter(item => item.seat !== null && item.stack > 0 && online.has(item.id))
+          .sort((a, b) => a.seat - b.seat);
+        if (id !== room.host && (online.has(room.host) || !seated.some(item => item.id === id))) {
+          throw new Error('The host deals the next hand.');
+        }
+        if (seated.length < 2) throw new Error('Two online players need seats and chips.');
+        const previous = room.hand;
+        const anchor = seated.length === 2 && previous ? previous.bigBlindSeat : previous?.dealerSeat;
+        const next = seated.find(item => item.seat > (anchor ?? -1)) ?? seated[0];
+        const dealer = seated.length === 2 && previous ? seated.find(item => item !== next) : next;
+        room.hand = createHand(seated.map(({ id, seat, stack }) => ({ id, seat, stack })), dealer.seat, room.settings);
+        room.number++;
+        room.autoActions = {};
+        return this.updateHand(room);
+      }
+      case 'act':
+        if (!playing || player.seat === null || message.hand !== room.number || message.revision !== room.revision) {
+          throw new Error('The table has moved on. Try again on your turn.');
+        }
+        room.hand = act(room.hand, player.seat, { type: message.action, amount: message.amount });
+        return this.updateHand(room);
+      case 'auto-action': {
+        const entry = room.hand?.players.find(item => item.id === id);
+        if (!playing || !entry || entry.folded || !entry.stack || room.hand.currentSeat === entry.seat ||
+          message.hand !== room.number || message.revision !== room.revision) {
+          throw new Error('You can queue an action while waiting for your turn.');
+        }
+        if (![null, 'check-fold', 'call-any'].includes(message.mode)) throw new Error('Unknown automatic action.');
+        room.autoActions ??= {};
+        if (message.mode === null) delete room.autoActions[id];
+        else room.autoActions[id] = message.mode;
+        break;
+      }
+      default:
+        throw new Error('Unknown table action.');
+    }
+    this.persist(room, ledger);
+    this.broadcast();
+  }
+
+  async updateHand(room) {
+    while (true) {
+      for (const entry of room.hand.players) room.players.find(item => item.id === entry.id).stack = entry.stack;
+      const complete = room.hand.phase === 'complete';
+      room.revision = (room.revision ?? 0) + 1;
+      room.deadline = complete ? null : Date.now() + TURN_MS;
+      if (complete) room.autoActions = {};
+      this.persist(room, undefined, complete ? snapshot(room) : undefined);
+      this.broadcast();
+
+      const actor = room.hand.players.find(p => p.seat === room.hand.currentSeat);
+      const mode = actor && room.autoActions?.[actor.id];
+      if (!mode) break;
+      const legal = legalActions(room.hand, actor.seat);
+      const type = legal.check ? 'check' : mode === 'call-any' ? 'call' : 'fold';
+      room = structuredClone(room);
+      delete room.autoActions[actor.id];
+      room.hand = act(room.hand, actor.seat, { type });
+    }
+    if (room.deadline) await this.ctx.storage.setAlarm(room.deadline);
+    else await this.ctx.storage.deleteAlarm();
+  }
+
+  async alarm() {
+    const room = this.room;
+    if (!room?.deadline) return;
+    if (room.deadline > Date.now()) {
+      await this.ctx.storage.setAlarm(room.deadline);
+      return;
+    }
+    const seat = room.hand.currentSeat;
+    const player = room.players.find(item => item.seat === seat);
+    await this.change(player.id, {
+      type: 'act', action: legalActions(room.hand, seat).check ? 'check' : 'fold',
+      hand: room.number, revision: room.revision
+    });
+  }
+
+  webSocketClose(socket) {
+    socket.serializeAttachment(null);
+    this.broadcast();
+  }
+
+  webSocketError(socket) {
+    this.webSocketClose(socket);
+  }
+}

@@ -1,0 +1,188 @@
+import { expect, test } from '@playwright/test';
+
+test('independent rooms clients play, keep hole cards private and reconnect', async ({ browser, baseURL }) => {
+  const hostContext = await browser.newContext({ permissions: ['camera', 'clipboard-read', 'clipboard-write'] });
+  const guestContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const host = await hostContext.newPage();
+  const guest = await guestContext.newPage();
+  const failures = [];
+  for (const page of [host, guest]) page.on('pageerror', error => failures.push(error.message));
+  const frames = [];
+  guest.on('websocket', socket => socket.on('framereceived', ({ payload }) => {
+    const message = JSON.parse(payload.toString());
+    if (message.type === 'state') frames.push(message.state);
+  }));
+
+  await host.goto(baseURL);
+  await host.getByLabel('Nickname').fill('Dealer');
+  await host.getByLabel('Table name').fill('Friday Table');
+  await host.getByRole('button', { name: 'Create table' }).click();
+  await expect(host.getByRole('heading', { name: 'Friday Table' })).toBeVisible();
+  await host.getByRole('button', { name: 'Copy invite', exact: true }).click();
+  await expect(host.getByRole('status')).toHaveText('Invite link copied.');
+
+  await guest.goto(baseURL);
+  const room = new URL(host.url());
+  await guest.getByLabel('Room code').fill(room.searchParams.get('room') ?? room.pathname.split('/').at(-1));
+  await guest.getByRole('button', { name: 'Join table' }).click();
+  await expect(guest.getByRole('heading', { name: 'Join the table' })).toBeVisible();
+  await guest.getByLabel('Nickname').fill('River');
+  await guest.getByRole('button', { name: 'Join table' }).click();
+  await expect(guest.getByRole('heading', { name: 'Friday Table' })).toBeVisible();
+
+  for (const [page, seat] of [[host, '1'], [guest, '2']]) {
+    await page.getByRole('button', { name: 'Choose seat', exact: true }).click();
+    await page.getByRole('button', { name: `Take seat ${seat}` }).click();
+    await page.getByRole('button', { name: 'Buy in', exact: true }).last().click();
+    await page.getByRole('button', { name: 'Record buy-in' }).click();
+  }
+  await guest.getByRole('button', { name: 'Edit nickname' }).click();
+  await guest.getByRole('dialog').getByLabel('Nickname').fill('River Two');
+  await guest.getByRole('button', { name: 'Save nickname' }).click();
+  await expect(host.locator('.roster')).toContainText('River Two');
+  const spectatorContext = await browser.newContext();
+  const spectator = await spectatorContext.newPage();
+  await spectator.goto(host.url());
+  await expect(spectator.getByRole('heading', { name: 'Join the table' })).toBeVisible();
+  await spectator.getByLabel('Nickname').fill('Casey');
+  await spectator.getByRole('button', { name: 'Join table' }).click();
+  const felt = host.locator('.stage .table');
+  const headsUpWidth = await felt.evaluate(node => node.offsetWidth);
+  await spectator.getByRole('button', { name: 'Choose seat', exact: true }).click();
+  await spectator.getByRole('button', { name: 'Take seat 3' }).click();
+  await expect(host.locator('.seat[data-id]')).toHaveCount(3);
+  await expect.poll(() => felt.evaluate(node => node.offsetWidth)).toBeGreaterThan(headsUpWidth + 15);
+  await spectator.getByRole('button', { name: 'Stand up' }).click();
+  await expect(host.locator('.seat[data-id]')).toHaveCount(2);
+  await expect.poll(() => felt.evaluate(node => node.offsetWidth)).toBe(headsUpWidth);
+  await spectatorContext.close();
+
+  await guest.getByRole('textbox', { name: 'Chat message' }).fill('Good luck! <b>Everyone</b>');
+  await guest.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect(host.getByRole('log')).toContainText('Good luck! <b>Everyone</b>');
+  await expect(guest.getByRole('textbox', { name: 'Chat message' })).toHaveValue('');
+  await host.getByRole('button', { name: 'Deal first hand' }).click();
+
+  await expect(host.getByText('Your turn')).toBeVisible();
+  await expect(guest.locator('.hole .face')).toHaveCount(2);
+  await expect(guest.locator('.hole .back')).toHaveCount(2);
+  const before = frames.at(-1);
+  expect(before.hand).not.toHaveProperty('deck');
+  expect(before.players.some(player => 'token' in player)).toBe(false);
+  expect(before.hand.players.find(player => player.id !== before.self).cards).toEqual([]);
+  const privateCards = before.hand.players.find(player => player.id === before.self).cards;
+  await guest.reload();
+  await expect(guest.locator('.hole .face')).toHaveCount(2);
+  expect(frames.at(-1).hand.players.find(player => player.id === before.self).cards).toEqual(privateCards);
+
+  await expect(guest.getByRole('log')).toContainText('Good luck! <b>Everyone</b>');
+  const autoCall = guest.getByRole('button', { name: 'Call any', exact: true });
+  await autoCall.click();
+  await expect(autoCall).toHaveAttribute('aria-pressed', 'true');
+  expect(frames.at(-1).autoAction).toBe('call-any');
+  await guest.reload();
+  await expect(autoCall).toHaveAttribute('aria-pressed', 'true');
+  await host.getByRole('button', { name: '½ pot', exact: true }).click();
+  await expect(host.getByLabel('Total bet')).toHaveValue('40');
+  await host.getByRole('button', { name: 'Raise to' }).click();
+  await expect(guest.locator('#pot')).toContainText('80');
+  await expect(guest.getByRole('button', { name: 'Check', exact: true })).toBeVisible();
+  const autoCheck = host.getByRole('button', { name: 'Auto check/fold', exact: true });
+  await autoCheck.click();
+  await expect(autoCheck).toHaveAttribute('aria-pressed', 'true');
+  await guest.getByRole('button', { name: 'Check', exact: true }).click();
+  await expect(guest.locator('.board .face')).toHaveCount(4);
+  await expect(autoCheck).toHaveAttribute('aria-pressed', 'false');
+  for (let street = 0; street < 2; street++) {
+    await guest.getByRole('button', { name: 'Check', exact: true }).click();
+    await host.getByRole('button', { name: 'Check', exact: true }).click();
+  }
+  await expect(guest.locator('.hole .face')).toHaveCount(4);
+  await expect(guest.locator('.board .face')).toHaveCount(5);
+  await guest.locator('.roster').getByRole('button', { name: /River Two/ }).click();
+  await expect(guest.getByText('Net result by hand')).toBeVisible();
+  await expect(guest.locator('#chart-readout')).toContainText('Hand 1');
+  await guest.getByRole('slider').fill('0');
+  await expect(guest.locator('#chart-readout')).toContainText('Start');
+  await guest.getByRole('button', { name: 'Close dialog' }).click();
+
+  await guest.getByRole('button', { name: 'Add chips' }).click();
+  await guest.getByRole('dialog').getByLabel('Chips').fill('500');
+  await guest.getByRole('button', { name: 'Record buy-in' }).click();
+  await guest.reload();
+  await guest.getByRole('button', { name: 'Ledger' }).click();
+  await expect(guest.getByRole('dialog')).toContainText('Rebuy');
+  await expect(guest.getByRole('dialog')).toContainText('$5.00');
+  await guest.getByRole('button', { name: 'Close dialog' }).click();
+  await host.getByRole('button', { name: 'Deal next hand' }).click();
+  await expect(guest.getByText('Your turn')).toBeVisible();
+  await autoCheck.click();
+  await expect(autoCheck).toHaveAttribute('aria-pressed', 'true');
+  await autoCheck.click();
+  await expect(autoCheck).toHaveAttribute('aria-pressed', 'false');
+  await autoCheck.click();
+  await guest.getByRole('button', { name: 'Raise to', exact: true }).click();
+  await expect(guest.locator('#table-message')).toContainText('River Two +');
+  await expect(guest.locator('.winning')).toHaveCount(1);
+
+  await host.getByRole('button', { name: 'Camera off' }).click();
+  await expect(host.getByRole('button', { name: 'Camera on' })).toBeVisible();
+  await expect(guest.locator('.avatar video')).toHaveCount(1, { timeout: 15000 });
+  await expect.poll(() => guest.locator('.avatar video').evaluate(node => node.clientWidth)).toBeGreaterThan(45);
+  await host.getByRole('button', { name: 'Camera on' }).click();
+  await expect(guest.locator('.avatar video')).toHaveCount(0);
+  await expect(guest.locator('body')).toHaveJSProperty('scrollWidth', 390);
+
+  expect(failures).toEqual([]);
+  await hostContext.close();
+  await guestContext.close();
+});
+
+test('eight live identities can sit and a ninth cannot take an occupied seat', async ({ request, baseURL }) => {
+  const apiOrigin = process.env.FELT_HOUSE_TEST_API_URL || baseURL;
+  const created = await request.post(new URL('/api/rooms', apiOrigin).href, { data: { nickname: 'Host' } });
+  expect(created.status()).toBe(201);
+  const { code, token } = await created.json();
+  const url = new URL(`/api/rooms/${code}/socket`, apiOrigin);
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  const sockets = [];
+
+  async function connect(key) {
+    const ws = new WebSocket(url);
+    const client = { send: value => ws.send(JSON.stringify(value)), latest: null, error: null };
+    sockets.push(ws);
+    ws.addEventListener('message', ({ data }) => {
+      const message = JSON.parse(data);
+      if (message.type === 'state') client.latest = message.state;
+      if (message.type === 'error') client.error = message.message;
+    });
+    ws.addEventListener('open', () => client.send({ type: 'auth', token: key }), { once: true });
+    await expect.poll(() => Boolean(client.latest)).toBe(true);
+    return client;
+  }
+
+  try {
+    const host = await connect(token);
+    const connected = await Promise.all(Array.from({ length: 8 }, async (_, index) => {
+      const joined = await request.post(new URL(`/api/rooms/${code}/join`, apiOrigin).href, { data: { name: `Guest ${index + 1}` } });
+      expect(joined.status()).toBe(201);
+      return connect((await joined.json()).token);
+    }));
+    const players = [host, ...connected.slice(0, 7)];
+    for (const [seat, player] of players.entries()) player.send({ type: 'seat', seat });
+    await expect.poll(() => host.latest.players.filter(p => p.seat !== null).length).toBe(8);
+    const spectator = connected[7];
+    spectator.send({ type: 'seat', seat: 0 });
+    await expect.poll(() => spectator.error).toMatch(/occupied/);
+    for (const player of players) player.send({ type: 'buyin', amount: 200 });
+    await expect.poll(() => host.latest.players.filter(p => p.stack === 200).length).toBe(8);
+    host.send({ type: 'deal' });
+    await expect.poll(() => spectator.latest.hand?.players.length).toBe(8);
+    expect(spectator.latest.hand.players.every(p => p.cards.length === 0)).toBe(true);
+    expect(host.latest.hand.players.filter(p => p.cards.length > 0)).toHaveLength(1);
+    host.send({ type: 'act', action: 'fold', hand: host.latest.number, revision: host.latest.revision });
+    await expect.poll(() => host.error).toMatch(/turn/);
+  } finally {
+    for (const socket of sockets) socket.close();
+  }
+});
