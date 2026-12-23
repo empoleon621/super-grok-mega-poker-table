@@ -89,16 +89,17 @@ function receive(message) {
       state = message.state;
       render();
       {
-        const seated = state.players.filter(player => player.seat !== null);
-        if (!seated.some(player => player.id === state.self) && video.active) video.reset();
-        void video.update(state.self, seated, iceServers);
+        const me = state.players.find(player => player.id === state.self);
+        if (me?.seat === null && video.active) video.reset();
+        const audience = me?.mediaSession ? state.players.filter(player => player.mediaSession) : [];
+        void video.update(state.self, audience, iceServers);
       }
       break;
     case 'ice':
       iceServers = message.servers;
       break;
     case 'signal':
-      void video.receive(message.from, message.signal);
+      void video.receive(message.from, message.fromSession, message.signal);
       break;
     case 'chat-history':
       $('#chat-log').replaceChildren();
