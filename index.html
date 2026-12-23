@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#111620">
+<meta name="description" content="Private browser-based Texas Hold’em for up to eight friends.">
+<title>Super Grok Mega Poker Table</title>
+<base href="./">
+<meta name="poker-api" content="https://felt-house.historical-citrine.workers.dev">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="./" aria-label="Super Grok Mega Poker Table home"><span class="mark" aria-hidden="true">♠</span><span class="wordmark"><b>Super Grok</b> Mega Poker Table</span></a>
+  <span class="top-separator"></span><span class="format">Texas Hold’em</span>
+  <div class="header-actions">
+    <button class="quiet" id="camera" hidden>Camera off</button>
+    <button class="quiet" id="invite" hidden>Copy invite</button>
+    <span class="connection" id="connection" hidden></span>
+  </div>
+</header>
+<main class="layout">
+  <section class="game" aria-label="Poker table">
+    <header class="table-header">
+      <div><h1 id="room-name">The table</h1><p id="table-detail">No-limit Hold’em <span>·</span> 8 seats</p></div>
+      <div class="table-tools"><span class="hand-number" id="hand-number"></span><button class="quiet" data-command="choose-seat" id="choose-seat" hidden>Choose seat</button></div>
+    </header>
+    <div class="stage">
+      <div class="table">
+        <div class="felt"></div>
+        <div class="community">
+          <div id="pot" class="pot" hidden></div>
+          <div id="board" class="board" aria-label="Community cards"></div>
+          <div id="table-message" class="felt-title">FELT HOUSE</div>
+        </div>
+      </div>
+      <div id="seats" class="seats"></div>
+    </div>
+    <div id="actions" class="actions"></div>
+  </section>
+  <aside class="rail" id="rail">
+    <div id="lobby">
+      <h2>Your home game</h2>
+      <p class="muted">Set up a private table and share the invite with friends.</p>
+      <form id="create-form">
+        <label>Nickname<input name="nickname" maxlength="20" placeholder="e.g. River" autocomplete="nickname" required></label>
+        <label>Table name<input name="name" maxlength="32" placeholder="Friends table"></label>
+        <details><summary>Blinds &amp; conversion</summary>
+          <div class="pair">
+            <label>Small blind<input name="small" type="number" value="10" min="1" max="499999" required></label>
+            <label>Big blind<input name="big" type="number" value="20" min="2" max="500000" required></label>
+            <label>Dollars<input name="dollars" type="number" value="20" min=".01" max="10000" step=".01" required></label>
+            <label>Chips<input name="chips" type="number" value="2000" min="1" max="1000000" required></label>
+          </div>
+        </details>
+        <button class="primary wide">Create table</button>
+      </form>
+      <div class="divider"></div>
+      <h3>Have a room code?</h3>
+      <form id="join-form">
+        <label>Room code<input name="code" maxlength="10" placeholder="Enter code" required autocapitalize="characters" spellcheck="false"></label>
+        <button class="quiet wide">Join table</button>
+      </form>
+    </div>
+    <div id="session" hidden></div>
+    <section class="chat" id="chat" aria-label="Table chat" hidden>
+      <h3>Table chat</h3>
+      <ol id="chat-log" role="log" aria-live="polite"><li class="muted">No messages yet.</li></ol>
+      <form id="chat-form">
+        <input aria-label="Chat message" name="text" maxlength="300" placeholder="Message the table" autocomplete="off" required>
+        <button class="quiet">Send</button>
+      </form>
+    </section>
+  </aside>
+</main>
+<div id="notice" class="notice" role="status" hidden></div>
+<dialog id="dialog"><div class="dialog-top"><h2 id="dialog-title"></h2><form method="dialog"><button class="quiet" aria-label="Close dialog">×</button></form></div><div id="dialog-body"></div></dialog>
+<script type="module" src="app.js"></script>
+</body>
+</html>
