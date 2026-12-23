@@ -129,6 +129,7 @@ test('independent rooms clients play, keep hole cards private and reconnect', as
   await autoCheck.click();
   await expect(autoCheck).toHaveAttribute('aria-pressed', 'false');
   await autoCheck.click();
+  await expect(autoCheck).toHaveAttribute('aria-pressed', 'true');
   await guest.getByRole('button', { name: 'Raise to', exact: true }).click();
   await expect(guest.locator('#table-message')).toContainText('River Two +');
   await expect(guest.locator('.winning')).toHaveCount(1);
@@ -228,6 +229,7 @@ test('a late guest sees an already-running camera before choosing a seat and aft
     await expect(join.getByRole('heading', { name: 'Join the table' })).toBeVisible();
     await join.getByLabel('Nickname').fill('Late guest');
     await join.getByRole('button', { name: 'Join table' }).click();
+    await expect(join.getByRole('heading', { name: 'Friends table' })).toBeVisible();
     const remote = join.getByRole('button', { name: 'Enlarge camera for Camera host' });
     const hasFrames = page => page.locator('.seat-camera video').evaluateAll(videos =>
       videos.some(video => video.videoWidth > 0 && video.currentTime > 0));
@@ -238,6 +240,7 @@ test('a late guest sees an already-running camera before choosing a seat and aft
     // Exercise a replacement socket while the publisher still has the old peer.
     const reconnect = await guestContext.newPage();
     await reconnect.goto(host.url());
+    await expect(reconnect.getByRole('heading', { name: 'Friends table' })).toBeVisible();
     await expect.poll(() => hasFrames(reconnect), { timeout: 8000 }).toBe(true);
     await reconnect.getByRole('button', { name: 'Choose seat' }).click();
     await reconnect.getByRole('button', { name: 'Take seat 2' }).click();
