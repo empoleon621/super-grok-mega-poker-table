@@ -27,7 +27,10 @@ test('room API and WebSocket reject missing and untrusted browser origins', asyn
   const { code } = await created.json();
   const socket = new URL(`/api/rooms/${code}/socket`, apiOrigin).href;
   for (const headers of [{}, { Origin: untrusted }]) {
-    const upgrade = await request.get(socket, { headers: { Upgrade: 'websocket', ...headers } });
+    const upgrade = await request.get(socket, { headers: {
+      Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13',
+      'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==', ...headers
+    } });
     expect(upgrade.status()).toBe(403);
   }
 });
