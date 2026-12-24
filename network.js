@@ -20,7 +20,7 @@ export function roomKey(code) { return `felt-house:${code}`; }
 
 export async function post(path, body) {
   const response = await fetch(new URL(path, api), {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
   });
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || 'Could not open the table.');

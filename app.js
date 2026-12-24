@@ -183,7 +183,7 @@ formHandler($('#join-form'), async values => {
 });
 
 function showJoin() {
-  $('#lobby').innerHTML = `<h2>Join the table</h2><p class="muted">Room <strong>${code}</strong></p>
+  $('#lobby').innerHTML = `<h2>Join the table</h2><p class="muted">Room <strong>${escape(code)}</strong></p>
     <form id="guest-form"><label>Nickname<input name="name" maxlength="20" autocomplete="nickname" placeholder="e.g. River" required></label>
     <button class="primary wide">Join table</button></form><a class="back-link" href="./">Back to home</a>`;
   formHandler($('#guest-form'), async values => enter(await post(`/api/rooms/${code}/join`, values)));
@@ -267,10 +267,10 @@ function renderRail() {
   const settings = state.settings;
   $('#session').innerHTML = `
     <div class="rail-title"><h2>Session</h2><div class="bet-row"><button class="quiet" data-command="ledger">Ledger</button><button class="quiet" data-command="settlement">Settle up</button></div></div>
-    <div class="room-meta"><button class="room-code" data-command="invite" aria-label="Copy invite for room ${state.code}">${state.code} <span>⧉</span></button>
+    <div class="room-meta"><button class="room-code" data-command="invite" aria-label="Copy invite for room ${escape(state.code)}">${escape(state.code)} <span>⧉</span></button>
     <small>${dollars(settings.chips, settings)} = ${number(settings.chips)} chips</small></div>
     <div class="section-title"><h3>Players</h3><span>${seats.length} / 8</span></div>
-    <div class="roster">${seats.length ? seats.map(p => `<button class="roster-row" data-player="${p.id}">
+    <div class="roster">${seats.length ? seats.map(p => `<button class="roster-row" data-player="${escape(p.id)}">
       <span class="online-dot ${p.online ? 'on' : ''}"></span>
       <span class="roster-name"><b>${escape(p.name)}${p.id === me.id ? ' (you)' : ''}</b><small>${number(p.stack)} chips · ${dollars(p.stack, settings)}</small></span>
       <span class="net ${p.netChips < 0 ? 'loss' : 'gain'}">${signed(p.netChips, settings)}</span>
@@ -305,7 +305,7 @@ function renderActions() {
     actions.innerHTML = `<div class="action-heading"><strong>Your turn</strong><span id="clock"></span></div>
       <div class="bet-row"><button class="quiet" data-act="fold">Fold</button>
       <button class="quiet" data-act="${legal.check ? 'check' : 'call'}">${legal.check ? 'Check' : `Call ${number(legal.callAmount)}`}</button>
-      ${legal.canRaise ? `<form id="raise-form"><input aria-label="Total bet" id="bet-amount" name="amount" type="number" inputmode="numeric" step="1" min="${minimum}" max="${legal.maxRaiseTo}" value="${preserved ?? minimum}" data-turn="${state.revision}" required>
+      ${legal.canRaise ? `<form id="raise-form"><input aria-label="Total bet" id="bet-amount" name="amount" type="number" inputmode="numeric" step="1" min="${minimum}" max="${legal.maxRaiseTo}" value="${escape(preserved ?? minimum)}" data-turn="${state.revision}" required>
       <button class="primary">${hand.players.some(p => p.street > 0) ? 'Raise to' : 'Bet'}</button></form>` : ''}</div>
       ${legal.canRaise || legal.call && legal.callAmount === me.stack ? `<div class="presets">${legal.canRaise ? presets.map(([label, multiple]) =>
         `<button class="quiet" data-preset="${multiple}">${label}</button>`).join('') : ''}
