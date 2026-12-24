@@ -50,6 +50,12 @@ Room state and poker actions are authoritative in one SQLite-backed Durable Obje
 
 Cameras use WebRTC peer-to-peer mesh connections. STUN helps peers discover viable direct paths, but symmetric NATs, restrictive firewalls, or blocked UDP can prevent connection. Without TURN, video may fail for those peers while poker continues to work. With eight cameras, a camera may upload separate streams to as many as seven peers, so bandwidth and battery use can rise. Camera footage is never recorded or persisted. A TURN relay can improve reachability but relayed media consumes provider bandwidth and may cost money. The bundled configuration uses STUN with direct connections. If adding TURN, use short-lived client credentials from a relay provider and keep the provider signing secret on the server.
 
+## Web security
+
+SQLite statements use fixed SQL with bound values. Player text is rendered with text nodes or HTML escaping. Both deployments enforce a Content Security Policy that blocks inline scripts. The Worker serves its HTML with a CSP response header. The Pages build places its policy in the document head and scopes API and WebSocket connections to the configured backend. Frame restrictions are sent as headers on Worker-served pages.
+
+Room API calls and WebSocket handshakes require the Worker origin or the exact `PUBLIC_APP_ORIGIN`. POST requests require JSON. WebSockets authenticate each seat with its own token before sending room data. The Pages origin is trusted as a whole, so host only trusted content on that origin. Scripts calling the room API directly must supply an allowed `Origin` header.
+
 ## Verification
 
 ```sh

@@ -193,7 +193,8 @@ test('independent rooms clients play, keep hole cards private and reconnect', as
 
 test('eight live identities can sit and a ninth cannot take an occupied seat', async ({ request, baseURL }) => {
   const apiOrigin = process.env.FELT_HOUSE_TEST_API_URL || baseURL;
-  const created = await request.post(new URL('/api/rooms', apiOrigin).href, { data: { nickname: 'Host', dealDelay: 3 } });
+  const headers = { Origin: new URL(baseURL).origin };
+  const created = await request.post(new URL('/api/rooms', apiOrigin).href, { headers, data: { nickname: 'Host', dealDelay: 3 } });
   expect(created.status()).toBe(201);
   const { code, token } = await created.json();
   const url = new URL(`/api/rooms/${code}/socket`, apiOrigin);
@@ -201,7 +202,7 @@ test('eight live identities can sit and a ninth cannot take an occupied seat', a
   const sockets = [];
 
   async function connect(key) {
-    const ws = new WebSocket(url);
+    const ws = new WebSocket(url, { headers });
     const client = { send: value => ws.send(JSON.stringify(value)), latest: null, error: null };
     sockets.push(ws);
     ws.addEventListener('message', ({ data }) => {
@@ -217,7 +218,7 @@ test('eight live identities can sit and a ninth cannot take an occupied seat', a
   try {
     const host = await connect(token);
     const connected = await Promise.all(Array.from({ length: 8 }, async (_, index) => {
-      const joined = await request.post(new URL(`/api/rooms/${code}/join`, apiOrigin).href, { data: { name: `Guest ${index + 1}` } });
+      const joined = await request.post(new URL(`/api/rooms/${code}/join`, apiOrigin).href, { headers, data: { name: `Guest ${index + 1}` } });
       expect(joined.status()).toBe(201);
       return connect((await joined.json()).token);
     }));

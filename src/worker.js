@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
+import { contentSecurityPolicy } from './security.js';
 import { createHand, act, legalActions, publicHand, showWinnerCards } from './poker.js';
 import { applyBuyIn, config, dealDelay, integer, nickname, nextDealTime, snapshot, DEFAULT_DEAL_DELAY, SEATS, TURN_MS } from './session.js';
 
@@ -6,7 +7,7 @@ const ROOM_CODE = /^[A-Z2-9]{10}$/;
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const TOKEN = /^[a-f\d-]{36}$/;
 const json = (data, status = 200) => Response.json(data, {
-  status, headers: { 'Cache-Control': 'no-store' }
+  status, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', Vary: 'Origin' }
 });
 
 function code() {
@@ -14,25 +15,29 @@ function code() {
 }
 
 async function input(request) {
-  let raw = await request.text();
+  const raw = await request.text();
   if (raw.length > 4096) throw new Error('Request is too large.');
-  return JSON.parse(raw);
+  const data = JSON.parse(raw);
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Expected a JSON object.');
+  return data;
 }
 
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
+    if (!url.pathname.startsWith('/api/')) return servePage(request, env, url);
     const origin = request.headers.get('Origin');
-    const crossOrigin = origin && origin !== url.origin;
-    if (crossOrigin && origin !== env.PUBLIC_APP_ORIGIN) {
+    if (!origin || (origin !== url.origin && origin !== env.PUBLIC_APP_ORIGIN)) {
       return json({ error: 'Open the table on an allowed site.' }, 403);
     }
+    const crossOrigin = origin !== url.origin;
     const headers = crossOrigin ? {
       'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Methods': 'POST, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type', Vary: 'Origin'
     } : {};
-    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers });
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: { Vary: 'Origin', ...headers } });
+    }
     const response = await route(request, env, url);
     if (!crossOrigin || response.status === 101) return response;
     const outgoing = new Response(response.body, response);
@@ -41,7 +46,25 @@ export default {
   }
 };
 
+async function servePage(request, env, url) {
+  const assetRequest = /^\/room\/[A-Z2-9]{10}\/?$/i.test(url.pathname)
+    ? new Request(new URL('/', url), request)
+    : request;
+  const asset = await env.ASSETS.fetch(assetRequest);
+  if (!asset.headers.get('Content-Type')?.startsWith('text/html')) return asset;
+  const response = new Response(asset.body, asset);
+  response.headers.set('Content-Security-Policy', contentSecurityPolicy(url.origin, { frameProtection: true }));
+  response.headers.set('Referrer-Policy', 'strict-origin');
+  response.headers.set('X-Content-Type-Options', 'nosniff');
+  response.headers.set('X-Frame-Options', 'DENY');
+  return response;
+}
+
 async function route(request, env, url) {
+  const contentType = request.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
+  if (request.method === 'POST' && contentType !== 'application/json') {
+    return json({ error: 'Send JSON for this request.' }, 415);
+  }
   try {
     if (url.pathname === '/api/rooms' && request.method === 'POST') {
       const body = await input(request);
@@ -58,7 +81,7 @@ async function route(request, env, url) {
     const match = url.pathname.match(/^\/api\/rooms\/([^/]+)\/(join|socket)$/);
     if (!match || !ROOM_CODE.test(match[1])) return json({ error: 'Room not found.' }, 404);
     const room = env.ROOMS.getByName(match[1]);
-    if (match[2] === 'socket' && request.headers.get('Upgrade')?.toLowerCase() === 'websocket') {
+    if (match[2] === 'socket' && request.method === 'GET' && request.headers.get('Upgrade')?.toLowerCase() === 'websocket') {
       return room.fetch(new Request('https://room/socket', request));
     }
     if (match[2] === 'join' && request.method === 'POST') {
